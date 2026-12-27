@@ -2,7 +2,7 @@ use std::collections::VecDeque;
 
 use crate::types::{
     AiStrategy, Direction, GameMode, GhostStep, MapMode, Point, ReplayData, ReplayEvent,
-    ReplayInput, SpeedPreset, WallMode,
+    ReplayInput, SAVE_SCHEMA_VERSION, SpeedPreset, WallMode,
 };
 
 pub struct ReplayRecorder {
@@ -75,6 +75,7 @@ impl ReplayRecorder {
 
     pub fn finalize(&self, final_score: u32, total_ticks: u64) -> ReplayData {
         ReplayData {
+            schema_version: SAVE_SCHEMA_VERSION,
             seed: self.seed,
             game_mode: self.game_mode,
             map_mode: self.map_mode,
@@ -144,7 +145,7 @@ impl ReplayPlayer {
     }
 }
 
-/// Полупрозрачный «призрак» лучшего забега на совместимой арене.
+/// Полупрозрачный «призрак» лучшего забега на совместимой арене (тик-синхронизированный).
 pub struct GhostRunner {
     pub steps: Vec<GhostStep>,
     pub body: VecDeque<Point>,

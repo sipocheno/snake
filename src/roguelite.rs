@@ -100,7 +100,6 @@ impl ArenaEventController {
     ) -> Option<ArenaEventKind> {
         let head = player_body.front().copied().unwrap_or(Point::new(10, 10));
         if (wave / 3).is_multiple_of(2) {
-            // Дрон-охотник спавнится максимально далеко от головы игрока
             let spawn = find_far_free_cell(map, head, wall_mode, rng)?;
             self.current = Some(ArenaEvent::HunterDrone(HunterDrone {
                 pos: spawn,
@@ -324,10 +323,18 @@ fn find_far_free_cell(
 
 fn spawn_strike_batch(map: &GameMap, head: Point, rng: &mut DetRng) -> Vec<StrikeZone> {
     let mut out = Vec::with_capacity(3);
+    let min_x = 1 + map.shrink_rings;
+    let max_x = GRID_WIDTH - 2 - map.shrink_rings;
+    let min_y = 1 + map.shrink_rings;
+    let max_y = GRID_HEIGHT - 2 - map.shrink_rings;
+    if min_x >= max_x || min_y >= max_y {
+        return out;
+    }
+
     for _ in 0..3 {
         for _ in 0..24 {
-            let cx = rng.i32((1 + map.shrink_rings)..(GRID_WIDTH - 2 - map.shrink_rings));
-            let cy = rng.i32((1 + map.shrink_rings)..(GRID_HEIGHT - 2 - map.shrink_rings));
+            let cx = rng.i32(min_x..max_x);
+            let cy = rng.i32(min_y..max_y);
             let c = Point::new(cx, cy);
             if (c.x - head.x).abs() + (c.y - head.y).abs() < 3 {
                 continue;

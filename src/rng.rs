@@ -1,4 +1,9 @@
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use web_time::{SystemTime, UNIX_EPOCH};
+
+static SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Детерминированный кроссплатформенный PRNG для геймплея, генерации карт и реплеев.
 #[derive(Clone, Debug)]
@@ -21,8 +26,11 @@ impl DetRng {
     }
 
     pub fn from_time_seed() -> Self {
-        let raw = macroquad::miniquad::date::now().to_bits();
-        let mixed = splitmix64(raw ^ 0xA076_1D64_78BD_642F);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0x1234_5678_9ABC_DEF0, |d| d.as_nanos() as u64);
+        let salt = SEED_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let mixed = splitmix64(nanos ^ salt.wrapping_mul(0xA076_1D64_78BD_642F));
         Self::from_seed(mixed)
     }
 
@@ -42,6 +50,10 @@ impl DetRng {
             return range.start;
         }
         self.inner.i32(range)
+    }
+
+    pub fn f32(&mut self) -> f32 {
+        self.inner.f32()
     }
 
     pub fn f32_range(&mut self, min: f32, max: f32) -> f32 {

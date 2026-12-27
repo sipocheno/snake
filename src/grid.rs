@@ -1,6 +1,6 @@
-use macroquad::prelude::*;
+use glam::{Vec2, vec2};
 
-use crate::types::{BoardLayout, GRID_HEIGHT, GRID_WIDTH, lerp_color, with_alpha};
+use crate::types::{BoardLayout, Color, GRID_HEIGHT, GRID_WIDTH, lerp_color, with_alpha};
 
 const SUBDIV: usize = 2;
 const COLS: usize = GRID_WIDTH as usize * SUBDIV + 1;
@@ -181,27 +181,29 @@ impl SpringGrid {
         }
     }
 
-    pub fn draw(&self, layout: &BoardLayout, base_col: Color, hot_col: Color) {
+    /// Эмитит сегменты сетки в SDF-инстансер. Когда сетка спит — всего 42 длинные линии.
+    pub fn emit_lines(
+        &self,
+        layout: &BoardLayout,
+        base_col: Color,
+        hot_col: Color,
+        mut draw_seg: impl FnMut(Vec2, Vec2, f32, Color),
+    ) {
         if !self.active {
-            // Быстрый путь: 42 линии вместо 1680, когда сетка в покое
             for r in 0..=GRID_HEIGHT {
                 let y = layout.origin_y + r as f32 * layout.cell;
-                draw_line(
-                    layout.origin_x,
-                    y,
-                    layout.origin_x + layout.board_w,
-                    y,
+                draw_seg(
+                    vec2(layout.origin_x, y),
+                    vec2(layout.origin_x + layout.board_w, y),
                     1.0,
                     base_col,
                 );
             }
             for c in 0..=GRID_WIDTH {
                 let x = layout.origin_x + c as f32 * layout.cell;
-                draw_line(
-                    x,
-                    layout.origin_y,
-                    x,
-                    layout.origin_y + layout.board_h,
+                draw_seg(
+                    vec2(x, layout.origin_y),
+                    vec2(x, layout.origin_y + layout.board_h),
                     1.0,
                     base_col,
                 );
@@ -216,19 +218,18 @@ impl SpringGrid {
             )
         };
 
-        // Горизонтальные линии: невозмущённые ряды рисуются за 1 вызов
         for r in (0..ROWS).step_by(SUBDIV) {
             let row_base = r * COLS;
             let row_disturbed = (0..COLS).any(|c| self.disp_cache[row_base + c] > 0.0);
             if !row_disturbed {
                 let p1 = to_screen(self.nodes[row_base].anchor);
                 let p2 = to_screen(self.nodes[row_base + COLS - 1].anchor);
-                draw_line(p1.x, p1.y, p2.x, p2.y, 1.0, base_col);
+                draw_seg(p1, p2, 1.0, base_col);
                 continue;
             }
             for c in 0..COLS - 1 {
                 let i = row_base + c;
-                draw_spring_segment(
+                emit_spring_segment(
                     &self.nodes[i],
                     &self.nodes[i + 1],
                     self.disp_cache[i],
@@ -236,23 +237,23 @@ impl SpringGrid {
                     to_screen,
                     base_col,
                     hot_col,
+                    &mut draw_seg,
                 );
             }
         }
 
-        // Вертикальные линии: невозмущённые столбцы рисуются за 1 вызов
         for c in (0..COLS).step_by(SUBDIV) {
             let col_disturbed = (0..ROWS).any(|r| self.disp_cache[r * COLS + c] > 0.0);
             if !col_disturbed {
                 let p1 = to_screen(self.nodes[c].anchor);
                 let p2 = to_screen(self.nodes[(ROWS - 1) * COLS + c].anchor);
-                draw_line(p1.x, p1.y, p2.x, p2.y, 1.0, base_col);
+                draw_seg(p1, p2, 1.0, base_col);
                 continue;
             }
             for r in 0..ROWS - 1 {
                 let i = r * COLS + c;
                 let j = (r + 1) * COLS + c;
-                draw_spring_segment(
+                emit_spring_segment(
                     &self.nodes[i],
                     &self.nodes[j],
                     self.disp_cache[i],
@@ -260,13 +261,15 @@ impl SpringGrid {
                     to_screen,
                     base_col,
                     hot_col,
+                    &mut draw_seg,
                 );
             }
         }
     }
 }
 
-fn draw_spring_segment(
+#[allow(clippy::too_many_arguments)]
+fn emit_spring_segment(
     a: &SpringNode,
     b: &SpringNode,
     da: f32,
@@ -274,22 +277,26 @@ fn draw_spring_segment(
     to_screen: impl Fn(Vec2) -> Vec2,
     base_col: Color,
     hot_col: Color,
+    draw_seg: &mut impl FnMut(Vec2, Vec2, f32, Color),
 ) {
     let disp = (da + db) * 0.5;
     let p1 = to_screen(a.pos);
     let p2 = to_screen(b.pos);
 
     if disp <= 0.0001 {
-        draw_line(p1.x, p1.y, p2.x, p2.y, 1.0, base_col);
+        draw_seg(p1, p2, 1.0, base_col);
         return;
     }
 
     let energy = (disp * 2.6).clamp(0.0, 1.0);
     let col = lerp_color(
         base_col,
-        with_alpha(hot_col, (base_col.a + 0.65 * energy).min(0.95)),
+        with_alpha(
+            hot_col.hdr(1.0 + energy * 0.85),
+            (base_col.a + 0.65 * energy).min(0.95),
+        ),
         energy,
     );
-    let thickness = 1.0 + energy * 1.4;
-    draw_line(p1.x, p1.y, p2.x, p2.y, thickness, col);
+    let thickness = 1.0 + energy * 1.45;
+    draw_seg(p1, p2, thickness, col);
 }

@@ -1,18 +1,21 @@
-use macroquad::prelude::*;
+use glam::{Vec2, vec2};
 
-use crate::audio::AudioBank;
+use crate::audio::AudioEngine;
 use crate::game::Game;
+use crate::gfx::ShapeBatch;
 use crate::i18n::{
-    game_mode_label, map_mode_label, on_off, outcome_title, perk_reward, perk_risk, perk_title,
-    rarity_label, speed_label, t, wall_mode_label,
+    game_mode_label, help_sections, map_mode_label, on_off, outcome_title, perk_reward, perk_risk,
+    perk_title, rarity_label, speed_label, t, wall_mode_label,
 };
-use crate::input::mouse_pos_vec2;
 use crate::roguelite::synergy_hint_for_perk;
 use crate::theme::ThemePalette;
-use crate::types::{BoardLayout, GameMode, GameState, PowerUpKind, UiRect, WallMode, with_alpha};
+use crate::types::{
+    BoardLayout, Color, GameMode, GameState, MatchOutcome, PowerUpKind, UiRect, WHITE, WallMode,
+    with_alpha,
+};
 use crate::vector_font::{
     draw_vector_text, draw_vector_text_centered, draw_vector_text_centered_fit,
-    draw_vector_text_fit, measure_vector_text,
+    draw_vector_text_fit, fit_vector_size, measure_vector_text,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +34,7 @@ pub enum MenuAction {
     Music,
     Leaderboard,
     Settings,
+    HowToPlay,
     Lang,
     WatchReplay,
     Play,
@@ -53,6 +57,11 @@ pub enum SettingsAction {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HowToPlayAction {
+    Back,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LeaderboardAction {
     WatchRow(usize),
     RaceRow(usize),
@@ -67,6 +76,7 @@ pub enum PauseAction {
     Resume,
     Restart,
     Settings,
+    HowToPlay,
     Menu,
 }
 
@@ -101,13 +111,13 @@ pub fn spectator_speed_rect(layout: &BoardLayout) -> UiRect {
 
 pub fn menu_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, MenuAction)> {
     let cx = layout.origin_x + layout.board_w * 0.5;
-    let btn_w = (layout.board_w * 0.82).clamp(160.0, 470.0);
+    let btn_w = (layout.board_w * 0.84).clamp(160.0, 480.0);
 
     let start_y = layout.origin_y + layout.board_h * 0.19;
     let bottom_pad = (layout.board_h * 0.025).clamp(6.0, 14.0);
     let avail_h = (layout.origin_y + layout.board_h - bottom_pad - start_y).max(160.0);
 
-    // 8 опций + 2 ряда по 3 кнопки + 1 кнопка PLAY (1.32x)
+    // 8 опций + 2 ряда утилит + 1 кнопка PLAY (1.32x)
     let gap = (avail_h * 0.012).clamp(2.5, 6.0);
     let row_h = ((avail_h - gap * 11.4) / 11.32).clamp(13.5, 29.0);
     let play_h = (row_h * 1.32).clamp(19.0, 42.0);
@@ -136,7 +146,7 @@ pub fn menu_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, MenuActio
         ]
     };
 
-    let mut out = Vec::with_capacity(18);
+    let mut out = Vec::with_capacity(19);
     for (i, act) in rows.into_iter().enumerate() {
         let y = start_y + i as f32 * (row_h + gap);
         out.push((UiRect::new(cx - btn_w * 0.5, y, btn_w, row_h), act));
@@ -159,18 +169,24 @@ pub fn menu_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, MenuActio
         MenuAction::Music,
     ));
 
-    // Ряд 2 утилит: RECORDS, SETTINGS, EN/RU
+    // Ряд 2 утилит: RECORDS, SETTINGS, HELP, EN/RU
     let util_y = toggle_y + row_h + gap;
+    let quad_w = (btn_w - inner_gap * 3.0) / 4.0;
+    let x0 = cx - btn_w * 0.5;
     out.push((
-        UiRect::new(cx - btn_w * 0.5, util_y, third_w, row_h),
+        UiRect::new(x0, util_y, quad_w, row_h),
         MenuAction::Leaderboard,
     ));
     out.push((
-        UiRect::new(cx - third_w * 0.5, util_y, third_w, row_h),
+        UiRect::new(x0 + quad_w + inner_gap, util_y, quad_w, row_h),
         MenuAction::Settings,
     ));
     out.push((
-        UiRect::new(cx + btn_w * 0.5 - third_w, util_y, third_w, row_h),
+        UiRect::new(x0 + (quad_w + inner_gap) * 2.0, util_y, quad_w, row_h),
+        MenuAction::HowToPlay,
+    ));
+    out.push((
+        UiRect::new(x0 + (quad_w + inner_gap) * 3.0, util_y, quad_w, row_h),
         MenuAction::Lang,
     ));
 
@@ -245,6 +261,14 @@ pub fn settings_buttons(layout: &BoardLayout) -> Vec<(UiRect, SettingsAction)> {
     out
 }
 
+pub fn help_buttons(layout: &BoardLayout) -> [(UiRect, HowToPlayAction); 1] {
+    let cx = layout.origin_x + layout.board_w * 0.5;
+    let w = (layout.board_w * 0.44).clamp(120.0, 220.0);
+    let h = (layout.board_h * 0.062).clamp(26.0, 36.0);
+    let y = layout.origin_y + layout.board_h - h - 16.0;
+    [(UiRect::new(cx - w * 0.5, y, w, h), HowToPlayAction::Back)]
+}
+
 pub fn leaderboard_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, LeaderboardAction)> {
     let cx = layout.origin_x + layout.board_w * 0.5;
     let panel_w = (layout.board_w * 0.90).clamp(190.0, 520.0);
@@ -284,7 +308,6 @@ pub fn leaderboard_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, Le
         }
     }
 
-    // Нижняя панель навигации таблицы рекордов
     let bh = 32.0;
     let by = layout.origin_y + layout.board_h - bh - 14.0;
     let bgap = 8.0;
@@ -324,12 +347,12 @@ pub fn perk_card_rects(layout: &BoardLayout) -> [UiRect; 3] {
     ]
 }
 
-pub fn pause_buttons(layout: &BoardLayout) -> [(UiRect, PauseAction); 4] {
+pub fn pause_buttons(layout: &BoardLayout) -> [(UiRect, PauseAction); 5] {
     let cx = layout.origin_x + layout.board_w * 0.5;
-    let cy = layout.origin_y + layout.board_h * 0.45;
+    let cy = layout.origin_y + layout.board_h * 0.39;
     let w = (layout.board_w * 0.52).clamp(140.0, 260.0);
-    let h = (layout.board_h * 0.064).clamp(26.0, 38.0);
-    let step = h + 10.0;
+    let h = (layout.board_h * 0.060).clamp(24.0, 36.0);
+    let step = h + 9.0;
     [
         (UiRect::new(cx - w * 0.5, cy, w, h), PauseAction::Resume),
         (
@@ -342,6 +365,10 @@ pub fn pause_buttons(layout: &BoardLayout) -> [(UiRect, PauseAction); 4] {
         ),
         (
             UiRect::new(cx - w * 0.5, cy + step * 3.0, w, h),
+            PauseAction::HowToPlay,
+        ),
+        (
+            UiRect::new(cx - w * 0.5, cy + step * 4.0, w, h),
             PauseAction::Menu,
         ),
     ]
@@ -420,11 +447,18 @@ pub fn replay_controls(layout: &BoardLayout) -> ([(UiRect, ReplayAction); 6], Ui
     (btns, timeline)
 }
 
-pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &AudioBank) {
+pub fn draw_hud(
+    batch: &mut ShapeBatch,
+    game: &Game,
+    layout: &BoardLayout,
+    pal: &ThemePalette,
+    audio: &AudioEngine,
+    mouse: Vec2,
+) {
     let lang = game.lang();
     let scale = (layout.board_w / 620.0).clamp(0.62, 1.08);
     let score_sz = (17.0 * scale).clamp(10.5, 19.0);
-    let top_y = (layout.origin_y - 62.0).max(8.0);
+    let top_y = (layout.origin_y - 64.0).max(8.0);
     let cx = layout.origin_x + layout.board_w * 0.5;
 
     if let Some(rival) = &game.rival {
@@ -438,6 +472,7 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
             "P1".to_owned()
         };
         draw_vector_text_fit(
+            batch,
             &format!("{p_label} {}", game.player.score),
             layout.origin_x,
             top_y,
@@ -455,9 +490,10 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
             "AI".to_owned()
         };
         let r_str = format!("{r_tag} {}", rival.score);
-        let r_sz = crate::vector_font::fit_vector_size(&r_str, score_sz, layout.board_w * 0.36);
+        let r_sz = fit_vector_size(&r_str, score_sz, layout.board_w * 0.36);
         let rw = measure_vector_text(&r_str, r_sz);
         draw_vector_text(
+            batch,
             &r_str,
             layout.origin_x + layout.board_w - rw,
             top_y,
@@ -471,6 +507,7 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
         );
     } else {
         draw_vector_text_fit(
+            batch,
             &format!("{} {}", t(lang, "score"), game.player.score),
             layout.origin_x,
             top_y,
@@ -483,10 +520,10 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
         let best = game.current_mode_best().max(game.player.score);
         let mute_tag = if audio.muted { " MUTE" } else { "" };
         let best_str = format!("{} {best}{mute_tag}", t(lang, "best"));
-        let b_sz =
-            crate::vector_font::fit_vector_size(&best_str, score_sz * 0.84, layout.board_w * 0.36);
+        let b_sz = fit_vector_size(&best_str, score_sz * 0.84, layout.board_w * 0.36);
         let bw = measure_vector_text(&best_str, b_sz);
         draw_vector_text(
+            batch,
             &best_str,
             layout.origin_x + layout.board_w - bw,
             top_y + 2.0,
@@ -508,6 +545,7 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
             pal.player_head
         };
         draw_vector_text_centered(
+            batch,
             &format!("X{}", game.player.combo),
             cx,
             top_y + 7.0,
@@ -515,8 +553,22 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
             col,
             true,
         );
-        draw_rectangle(cx - bar_w * 0.5, top_y + 19.0, bar_w, bar_h, pal.tile_b);
-        draw_rectangle(cx - bar_w * 0.5, top_y + 19.0, bar_w * frac, bar_h, col);
+        batch.round_rect(
+            cx - bar_w * 0.5,
+            top_y + 19.0,
+            bar_w,
+            bar_h,
+            2.0,
+            pal.tile_b,
+        );
+        batch.round_rect(
+            cx - bar_w * 0.5,
+            top_y + 19.0,
+            bar_w * frac,
+            bar_h,
+            2.0,
+            col.hdr(1.4),
+        );
     } else {
         let center_text = if game.state == GameState::Replay {
             "REPLAY".to_owned()
@@ -539,6 +591,7 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
             format!("{}{}", game.wall_mode.short_label(), ai_tag)
         };
         draw_vector_text_centered_fit(
+            batch,
             &center_text,
             cx,
             top_y + 10.0,
@@ -549,7 +602,7 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
         );
     }
 
-    // Нижняя строка HUD: сравнительная телеметрия AI-vs-AI, бейджи перков/синергий Roguelite или активные бафы
+    // Нижняя строка HUD: телеметрия AI-vs-AI, бейджи перков/синергий Roguelite или активные бафы
     let sub_y = (layout.origin_y - 16.0).max(top_y + 34.0);
     if game.game_mode.is_ai_spectator()
         && matches!(game.state, GameState::Playing | GameState::Paused)
@@ -564,6 +617,7 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
             game.ai2.telemetry.last_calc_us,
         );
         draw_vector_text_centered_fit(
+            batch,
             &metrics,
             cx,
             sub_y,
@@ -573,10 +627,10 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
             false,
         );
 
-        // Кликабельная кнопка скорости бенчмарка
         let spd_rect = spectator_speed_rect(layout);
-        let hov = spd_rect.contains(mouse_pos_vec2());
+        let hov = spd_rect.contains(mouse);
         draw_ui_button(
+            batch,
             spd_rect,
             &format!("[S] {:.0}X", game.spectator_speed),
             pal.combo_accent,
@@ -584,6 +638,7 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
             hov,
             false,
             game.ui_anim.click_pulse,
+            mouse,
         );
         return;
     }
@@ -614,7 +669,6 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
         badges.push((format!("P2 PH {:.1}S", r.phase_timer), pal.p2_head));
     }
 
-    // Бейджи активных синергий и перков Roguelite
     if game.game_mode == GameMode::Roguelite {
         for &syn in &game.roguelite.active_synergies {
             badges.push((syn.badge().to_owned(), syn.color()));
@@ -632,33 +686,35 @@ pub fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &A
         for (i, (text, col)) in badges.iter().take(count).enumerate() {
             let bx = start_x + i as f32 * spacing;
             let pill_w = (spacing - 6.0).max(36.0);
-            draw_rectangle(
+            batch.glass_panel(
                 bx - pill_w * 0.5,
                 sub_y - 8.5,
                 pill_w,
                 16.5,
-                with_alpha(*col, 0.16),
-            );
-            draw_rectangle_lines(
-                bx - pill_w * 0.5,
-                sub_y - 8.5,
-                pill_w,
-                16.5,
+                4.0,
                 1.0,
-                with_alpha(*col, 0.72),
+                with_alpha(*col, 0.16),
+                with_alpha(col.hdr(1.25), 0.78),
+                0.25,
             );
-            draw_vector_text_centered_fit(text, bx, sub_y, bsize, pill_w - 6.0, *col, false);
+            draw_vector_text_centered_fit(batch, text, bx, sub_y, bsize, pill_w - 6.0, *col, false);
         }
     }
 }
 
-pub fn draw_footer(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &AudioBank) {
+pub fn draw_footer(
+    batch: &mut ShapeBatch,
+    game: &Game,
+    layout: &BoardLayout,
+    pal: &ThemePalette,
+    audio: &AudioEngine,
+) {
     let cx = layout.origin_x + layout.board_w * 0.5;
-    let y = (layout.origin_y + layout.board_h + 18.0).min(screen_height() - 12.0);
+    let y = (layout.origin_y + layout.board_h + 18.0).min(layout.screen_h - 12.0);
     let lang = game.lang();
 
     let line = format!(
-        "[T]{} | [L]SDF:{} | [F]{} | [K]MUS:{} | [Y]{} | [F2]DBG",
+        "[T]{} | [L]SDF:{} | [F]{} | [K]MUS:{} | [Y]{} | [F1]HELP | [F2]DBG",
         game.theme.id.label(),
         on_off(lang, game.lighting_enabled),
         game.postfx_mode.label(),
@@ -667,46 +723,44 @@ pub fn draw_footer(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio:
     );
 
     draw_vector_text_centered_fit(
+        batch,
         &line,
         cx,
         y,
-        10.5,
+        10.0,
         layout.board_w + 18.0,
-        with_alpha(pal.hud_muted, 0.85),
+        with_alpha(pal.hud_muted, 0.86),
         false,
     );
 }
 
-pub fn draw_toast(game: &Game, layout: &BoardLayout, pal: &ThemePalette) {
+pub fn draw_toast(batch: &mut ShapeBatch, game: &Game, layout: &BoardLayout, pal: &ThemePalette) {
     let Some((msg, ttl)) = &game.ui_anim.toast else {
         return;
     };
     let alpha = (*ttl * 2.0).clamp(0.0, 1.0);
     let cx = layout.origin_x + layout.board_w * 0.5;
-    let w = (layout.board_w * 0.62).clamp(180.0, 360.0);
+    let w = (layout.board_w * 0.64).clamp(180.0, 380.0);
     let h = 28.0;
     let y = layout.origin_y + 12.0;
 
-    draw_rectangle(
+    batch.glass_panel(
         cx - w * 0.5,
         y,
         w,
         h,
-        with_alpha(Color::from_rgba(12, 18, 30, 235), alpha * 0.94),
-    );
-    draw_rectangle_lines(
-        cx - w * 0.5,
-        y,
-        w,
-        h,
+        6.0,
         1.8,
-        with_alpha(pal.combo_accent, alpha),
+        with_alpha(Color::from_rgba(10, 16, 28, 236), alpha * 0.94),
+        with_alpha(pal.combo_accent.hdr(1.35), alpha),
+        0.55,
     );
     draw_vector_text_centered_fit(
+        batch,
         msg,
         cx,
         y + h * 0.5,
-        11.5,
+        11.2,
         w - 14.0,
         with_alpha(pal.combo_accent, alpha),
         true,
@@ -714,12 +768,13 @@ pub fn draw_toast(game: &Game, layout: &BoardLayout, pal: &ThemePalette) {
 }
 
 pub fn draw_state_overlay(
+    batch: &mut ShapeBatch,
     game: &Game,
     layout: &BoardLayout,
     pal: &ThemePalette,
-    audio: &AudioBank,
+    audio: &AudioEngine,
+    mouse: Vec2,
 ) {
-    let mouse = mouse_pos_vec2();
     let cx = layout.origin_x + layout.board_w * 0.5;
     let cy = layout.origin_y + layout.board_h * 0.5;
     let lang = game.lang();
@@ -730,19 +785,22 @@ pub fn draw_state_overlay(
     match game.state {
         GameState::Playing => {}
         GameState::Menu => {
-            draw_menu_overlay(game, layout, pal, audio, mouse, slide_y, fade);
+            draw_menu_overlay(batch, game, layout, pal, audio, mouse, slide_y, fade);
         }
         GameState::Settings => {
-            draw_settings_overlay(game, layout, pal, mouse, slide_y, fade);
+            draw_settings_overlay(batch, game, layout, pal, mouse, slide_y, fade);
         }
         GameState::Leaderboard => {
-            draw_leaderboard_overlay(game, layout, pal, mouse, slide_y, fade);
+            draw_leaderboard_overlay(batch, game, layout, pal, mouse, slide_y, fade);
+        }
+        GameState::HowToPlay => {
+            draw_help_overlay(batch, game, layout, pal, mouse, slide_y, fade);
         }
         GameState::PerkSelect => {
-            draw_perk_overlay(game, layout, pal, mouse, fade);
+            draw_perk_overlay(batch, game, layout, pal, mouse, fade);
         }
         GameState::Paused => {
-            draw_rectangle(
+            batch.rect(
                 layout.origin_x,
                 layout.origin_y,
                 layout.board_w,
@@ -750,9 +808,10 @@ pub fn draw_state_overlay(
                 with_alpha(pal.overlay_bg, pal.overlay_bg.a * fade),
             );
             draw_vector_text_centered_fit(
+                batch,
                 t(lang, "paused"),
                 cx,
-                cy - (layout.board_h * 0.14).clamp(44.0, 74.0) + slide_y,
+                cy - (layout.board_h * 0.21).clamp(60.0, 112.0) + slide_y,
                 (layout.board_w * 0.064).clamp(20.0, 38.0),
                 layout.board_w * 0.85,
                 with_alpha(pal.bonus, fade),
@@ -764,40 +823,45 @@ pub fn draw_state_overlay(
                     PauseAction::Resume => (t(lang, "resume"), pal.player_head),
                     PauseAction::Restart => (t(lang, "restart"), pal.frame_portal_b),
                     PauseAction::Settings => (t(lang, "settings"), pal.combo_accent),
+                    PauseAction::HowToPlay => (t(lang, "how_to_play"), pal.ai_head),
                     PauseAction::Menu => (t(lang, "menu"), pal.hud_muted),
                 };
                 draw_ui_button(
+                    batch,
                     rect,
                     label,
                     with_alpha(col, fade),
                     pal,
                     rect.contains(mouse),
-                    false,
+                    matches!(action, PauseAction::Resume),
                     game.ui_anim.click_pulse,
+                    mouse,
                 );
             }
         }
         GameState::Replay => {
-            draw_replay_overlay(game, layout, pal, mouse);
+            draw_replay_overlay(batch, game, layout, pal, mouse);
         }
         GameState::GameOver | GameState::Won => {
-            draw_gameover_summary(game, layout, pal, mouse, slide_y, fade);
+            draw_gameover_summary(batch, game, layout, pal, mouse, slide_y, fade);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_menu_overlay(
+    batch: &mut ShapeBatch,
     game: &Game,
     layout: &BoardLayout,
     pal: &ThemePalette,
-    audio: &AudioBank,
+    audio: &AudioEngine,
     mouse: Vec2,
     slide_y: f32,
     fade: f32,
 ) {
     let lang = game.lang();
     let cx = layout.origin_x + layout.board_w * 0.5;
-    draw_rectangle(
+    batch.rect(
         layout.origin_x,
         layout.origin_y,
         layout.board_w,
@@ -807,6 +871,7 @@ fn draw_menu_overlay(
 
     let title_sz = (layout.board_w * 0.062).clamp(16.0, 38.0);
     draw_vector_text_centered_fit(
+        batch,
         t(lang, "title"),
         cx,
         layout.origin_y + layout.board_h * 0.08 + slide_y * 0.5,
@@ -827,6 +892,7 @@ fn draw_menu_overlay(
         format!("{}: {best}", t(lang, "mode_rec"))
     };
     draw_vector_text_centered_fit(
+        batch,
         &sub_line,
         cx,
         layout.origin_y + layout.board_h * 0.145 + slide_y * 0.5,
@@ -953,6 +1019,7 @@ fn draw_menu_overlay(
             ),
             MenuAction::Leaderboard => (format!("[H] {}", t(lang, "leaderboard")), pal.bonus),
             MenuAction::Settings => (format!("[O] {}", t(lang, "settings")), pal.frame_portal_b),
+            MenuAction::HowToPlay => (format!("[I] {}", t(lang, "help_short")), pal.ai_head),
             MenuAction::Lang => (format!("[Y] {}", lang.code()), pal.combo_accent),
             MenuAction::WatchReplay => (t(lang, "replay").to_owned(), pal.frame_portal_b),
             MenuAction::Play => (t(lang, "play").to_owned(), pal.bonus),
@@ -960,6 +1027,7 @@ fn draw_menu_overlay(
 
         let is_primary = matches!(action, MenuAction::Play);
         draw_ui_button(
+            batch,
             rect,
             &label,
             with_alpha(accent, fade),
@@ -967,11 +1035,115 @@ fn draw_menu_overlay(
             hovered,
             is_primary,
             game.ui_anim.click_pulse,
+            mouse,
+        );
+    }
+}
+
+fn draw_help_overlay(
+    batch: &mut ShapeBatch,
+    game: &Game,
+    layout: &BoardLayout,
+    pal: &ThemePalette,
+    mouse: Vec2,
+    slide_y: f32,
+    fade: f32,
+) {
+    let lang = game.lang();
+    let cx = layout.origin_x + layout.board_w * 0.5;
+    let panel_w = (layout.board_w * 0.90).clamp(190.0, 540.0);
+    let x0 = cx - panel_w * 0.5;
+
+    batch.rect(
+        layout.origin_x,
+        layout.origin_y,
+        layout.board_w,
+        layout.board_h,
+        with_alpha(pal.overlay_bg, pal.overlay_bg.a * fade),
+    );
+    draw_vector_text_centered_fit(
+        batch,
+        t(lang, "how_to_play"),
+        cx,
+        layout.origin_y + layout.board_h * 0.095 + slide_y * 0.5,
+        (layout.board_w * 0.050).clamp(15.0, 30.0),
+        layout.board_w * 0.86,
+        with_alpha(pal.ai_head, fade),
+        true,
+    );
+
+    let sections = help_sections(lang);
+    let start_y = layout.origin_y + layout.board_h * 0.17 + slide_y;
+    let end_y = layout.origin_y + layout.board_h - 62.0 + slide_y;
+    let row_step = ((end_y - start_y) / sections.len().max(1) as f32).clamp(24.0, 52.0);
+    let card_h = (row_step - 5.0).max(20.0);
+
+    let accents = [
+        pal.player_head,
+        pal.p2_head,
+        PowerUpKind::SlowMo.color(),
+        pal.frame_portal_b,
+        pal.combo_accent,
+        Color::from_rgba(232, 121, 249, 255),
+        pal.bonus,
+        pal.apple,
+    ];
+
+    for (i, &(head, desc)) in sections.iter().enumerate() {
+        let y = start_y + i as f32 * row_step;
+        let col = accents[i % accents.len()];
+        batch.glass_panel(
+            x0,
+            y,
+            panel_w,
+            card_h,
+            6.0,
+            1.1,
+            with_alpha(Color::from_rgba(14, 20, 34, 205), fade),
+            with_alpha(col, 0.55 * fade),
+            0.25,
+        );
+        let tag_w = (panel_w * 0.25).clamp(64.0, 126.0);
+        draw_vector_text_fit(
+            batch,
+            head,
+            x0 + 8.0,
+            y + card_h * 0.5 - 4.8,
+            10.2,
+            tag_w - 8.0,
+            with_alpha(col, fade),
+            true,
+        );
+        draw_vector_text_fit(
+            batch,
+            desc,
+            x0 + tag_w + 6.0,
+            y + card_h * 0.5 - 4.4,
+            9.2,
+            (panel_w - tag_w - 14.0).max(60.0),
+            with_alpha(pal.hud_main, fade),
+            false,
+        );
+    }
+
+    for (mut rect, _) in help_buttons(layout) {
+        rect.y += slide_y;
+        draw_ui_button(
+            batch,
+            rect,
+            t(lang, "back"),
+            with_alpha(pal.bonus, fade),
+            pal,
+            rect.contains(mouse),
+            true,
+            game.ui_anim.click_pulse,
+            mouse,
         );
     }
 }
 
 fn draw_settings_overlay(
+    batch: &mut ShapeBatch,
     game: &Game,
     layout: &BoardLayout,
     pal: &ThemePalette,
@@ -991,7 +1163,7 @@ fn draw_settings_overlay(
     let right_x = x0 + panel_w;
     let val_cx = right_x - step_w - val_gap * 0.5;
 
-    draw_rectangle(
+    batch.rect(
         layout.origin_x,
         layout.origin_y,
         layout.board_w,
@@ -999,6 +1171,7 @@ fn draw_settings_overlay(
         with_alpha(pal.overlay_bg, pal.overlay_bg.a * fade),
     );
     draw_vector_text_centered_fit(
+        batch,
         t(lang, "settings"),
         cx,
         layout.origin_y + layout.board_h * 0.11 + slide_y * 0.5,
@@ -1031,6 +1204,7 @@ fn draw_settings_overlay(
     for (i, (name, val)) in slider_rows.iter().enumerate() {
         let y = start_y + i as f32 * (row_h + gap);
         draw_vector_text_fit(
+            batch,
             name,
             x0,
             y + row_h * 0.30,
@@ -1040,6 +1214,7 @@ fn draw_settings_overlay(
             false,
         );
         draw_vector_text_centered_fit(
+            batch,
             val,
             val_cx,
             y + row_h * 0.5,
@@ -1059,6 +1234,7 @@ fn draw_settings_overlay(
     for (k, name) in toggle_labels.iter().enumerate() {
         let y = start_y + (slider_rows.len() + k) as f32 * (row_h + gap);
         draw_vector_text_fit(
+            batch,
             name,
             x0,
             y + row_h * 0.30,
@@ -1102,6 +1278,7 @@ fn draw_settings_overlay(
             SettingsAction::Back => (t(lang, "back"), pal.bonus, true),
         };
         draw_ui_button(
+            batch,
             rect,
             label,
             with_alpha(col, fade),
@@ -1109,11 +1286,13 @@ fn draw_settings_overlay(
             rect.contains(mouse),
             primary,
             game.ui_anim.click_pulse,
+            mouse,
         );
     }
 }
 
 fn draw_leaderboard_overlay(
+    batch: &mut ShapeBatch,
     game: &Game,
     layout: &BoardLayout,
     pal: &ThemePalette,
@@ -1129,7 +1308,7 @@ fn draw_leaderboard_overlay(
     let row_h = (layout.board_h * 0.088).clamp(32.0, 50.0);
     let gap = 7.0;
 
-    draw_rectangle(
+    batch.rect(
         layout.origin_x,
         layout.origin_y,
         layout.board_w,
@@ -1137,6 +1316,7 @@ fn draw_leaderboard_overlay(
         with_alpha(pal.overlay_bg, pal.overlay_bg.a * fade),
     );
     draw_vector_text_centered_fit(
+        batch,
         t(lang, "leaderboard"),
         cx,
         layout.origin_y + layout.board_h * 0.10 + slide_y * 0.5,
@@ -1149,6 +1329,7 @@ fn draw_leaderboard_overlay(
     let rows = game.save.sorted_leaderboard();
     if rows.is_empty() {
         draw_vector_text_centered_fit(
+            batch,
             t(lang, "no_records"),
             cx,
             layout.origin_y + layout.board_h * 0.48,
@@ -1175,14 +1356,17 @@ fn draw_leaderboard_overlay(
             } else {
                 pal.frame_portal_b
             };
-            draw_rectangle(
+            batch.glass_panel(
                 x0,
                 y,
                 panel_w,
                 row_h,
-                with_alpha(Color::from_rgba(16, 22, 34, 210), fade),
+                6.0,
+                1.2,
+                with_alpha(Color::from_rgba(16, 22, 34, 212), fade),
+                with_alpha(accent, 0.62 * fade),
+                0.28,
             );
-            draw_rectangle_lines(x0, y, panel_w, row_h, 1.2, with_alpha(accent, 0.55 * fade));
 
             let key_label = if row.is_daily {
                 format!("#{} DAILY {}", rank + 1, row.key)
@@ -1197,6 +1381,7 @@ fn draw_leaderboard_overlay(
                 row.record.runs_played
             );
             draw_vector_text_fit(
+                batch,
                 &key_label,
                 x0 + 8.0,
                 y + 6.0,
@@ -1206,6 +1391,7 @@ fn draw_leaderboard_overlay(
                 false,
             );
             draw_vector_text_fit(
+                batch,
                 &stat_label,
                 x0 + 8.0,
                 y + row_h * 0.56,
@@ -1228,6 +1414,7 @@ fn draw_leaderboard_overlay(
             LeaderboardAction::Back => (t(lang, "back"), pal.bonus, true),
         };
         draw_ui_button(
+            batch,
             rect,
             label,
             with_alpha(col, fade),
@@ -1235,11 +1422,13 @@ fn draw_leaderboard_overlay(
             rect.contains(mouse),
             primary,
             game.ui_anim.click_pulse,
+            mouse,
         );
     }
 }
 
 fn draw_perk_overlay(
+    batch: &mut ShapeBatch,
     game: &Game,
     layout: &BoardLayout,
     pal: &ThemePalette,
@@ -1248,7 +1437,7 @@ fn draw_perk_overlay(
 ) {
     let lang = game.lang();
     let cx = layout.origin_x + layout.board_w * 0.5;
-    draw_rectangle(
+    batch.rect(
         layout.origin_x,
         layout.origin_y,
         layout.board_w,
@@ -1256,6 +1445,7 @@ fn draw_perk_overlay(
         with_alpha(pal.overlay_bg, pal.overlay_bg.a * fade),
     );
     draw_vector_text_centered_fit(
+        batch,
         &format!("WAVE {} - {}", game.roguelite.wave, t(lang, "title")),
         cx,
         layout.origin_y + layout.board_h * 0.12,
@@ -1265,6 +1455,7 @@ fn draw_perk_overlay(
         true,
     );
     draw_vector_text_centered_fit(
+        batch,
         t(lang, "pick_perk_hint"),
         cx,
         layout.origin_y + layout.board_h * 0.19,
@@ -1285,37 +1476,41 @@ fn draw_perk_overlay(
         let syn_hint = synergy_hint_for_perk(&game.roguelite, perk);
         let selected = i == game.roguelite.selected_offer || rect.contains(mouse);
         if selected {
-            rect.y -= 5.0;
+            rect.y -= 6.0;
         }
         let col = perk.color();
         let rar_col = rarity.color();
         let bg = if selected {
             with_alpha(col, 0.24 * card_fade)
         } else {
-            with_alpha(Color::from_rgba(16, 22, 34, 232), card_fade)
+            with_alpha(Color::from_rgba(14, 20, 32, 232), card_fade)
         };
-        draw_rectangle(rect.x, rect.y, rect.w, rect.h, bg);
-        draw_rectangle_lines(
+        let edge = with_alpha(if selected { col.hdr(1.45) } else { rar_col }, card_fade);
+        batch.glass_panel(
             rect.x,
             rect.y,
             rect.w,
             rect.h,
-            if selected { 3.0 } else { 1.5 },
-            with_alpha(if selected { col } else { rar_col }, card_fade),
+            8.0,
+            if selected { 2.8 } else { 1.5 },
+            bg,
+            edge,
+            if selected { 0.85 } else { 0.30 },
         );
 
         let rcx = rect.x + rect.w * 0.5;
         let max_text_w = (rect.w - 12.0).max(40.0);
 
-        // Бейдж редкости вверху карточки
-        draw_rectangle(
+        batch.round_rect(
             rect.x + 6.0,
             rect.y + 6.0,
             rect.w - 12.0,
             17.0,
-            with_alpha(rar_col, 0.22 * card_fade),
+            4.0,
+            with_alpha(rar_col, 0.24 * card_fade),
         );
         draw_vector_text_centered_fit(
+            batch,
             rarity_label(lang, rarity),
             rcx,
             rect.y + 14.5,
@@ -1326,6 +1521,7 @@ fn draw_perk_overlay(
         );
 
         draw_vector_text_centered(
+            batch,
             &format!("[{}]", i + 1),
             rcx,
             rect.y + 36.0,
@@ -1334,6 +1530,7 @@ fn draw_perk_overlay(
             selected,
         );
         draw_vector_text_centered_fit(
+            batch,
             perk_title(lang, perk),
             rcx,
             rect.y + rect.h * 0.36,
@@ -1343,6 +1540,7 @@ fn draw_perk_overlay(
             selected,
         );
         draw_vector_text_centered_fit(
+            batch,
             perk_reward(lang, perk),
             rcx,
             rect.y + rect.h * 0.56,
@@ -1352,6 +1550,7 @@ fn draw_perk_overlay(
             false,
         );
         draw_vector_text_centered_fit(
+            batch,
             perk_risk(lang, perk),
             rcx,
             rect.y + rect.h * 0.72,
@@ -1363,6 +1562,7 @@ fn draw_perk_overlay(
 
         if let Some(syn) = syn_hint {
             draw_vector_text_centered_fit(
+                batch,
                 t(lang, "synergy_hint"),
                 rcx,
                 rect.y + rect.h * 0.88,
@@ -1375,43 +1575,50 @@ fn draw_perk_overlay(
     }
 }
 
-fn draw_replay_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, mouse: Vec2) {
+fn draw_replay_overlay(
+    batch: &mut ShapeBatch,
+    game: &Game,
+    layout: &BoardLayout,
+    pal: &ThemePalette,
+    mouse: Vec2,
+) {
     let Some(rp) = &game.replay_player else {
         return;
     };
     let lang = game.lang();
     let (btns, timeline) = replay_controls(layout);
     let panel_y = timeline.y - 10.0;
-    draw_rectangle(
+
+    batch.glass_panel(
         timeline.x - 10.0,
         panel_y,
         timeline.w + 20.0,
         66.0,
-        Color::from_rgba(10, 14, 24, 212),
-    );
-    draw_rectangle_lines(
-        timeline.x - 10.0,
-        panel_y,
-        timeline.w + 20.0,
-        66.0,
+        8.0,
         1.5,
-        with_alpha(pal.frame_portal_b, 0.75),
+        Color::from_rgba(10, 14, 24, 218),
+        with_alpha(pal.frame_portal_b.hdr(1.2), 0.78),
+        0.35,
     );
 
     let prog = rp.progress(game.sim_tick);
-    draw_rectangle(timeline.x, timeline.y, timeline.w, timeline.h, pal.tile_b);
-    draw_rectangle(
+    batch.round_rect(
+        timeline.x, timeline.y, timeline.w, timeline.h, 3.0, pal.tile_b,
+    );
+    batch.round_rect(
         timeline.x,
         timeline.y,
         timeline.w * prog,
         timeline.h,
-        pal.frame_portal_b,
+        3.0,
+        pal.frame_portal_b.hdr(1.35),
     );
-    draw_rectangle_lines(
+    batch.round_rect_outline(
         timeline.x,
         timeline.y,
         timeline.w,
         timeline.h,
+        3.0,
         1.0,
         pal.hud_muted,
     );
@@ -1436,6 +1643,7 @@ fn draw_replay_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, mo
             ReplayAction::Exit => "EXIT",
         };
         draw_ui_button(
+            batch,
             rect,
             label,
             pal.frame_portal_b,
@@ -1443,11 +1651,13 @@ fn draw_replay_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, mo
             rect.contains(mouse),
             false,
             game.ui_anim.click_pulse,
+            mouse,
         );
     }
 }
 
 fn draw_gameover_summary(
+    batch: &mut ShapeBatch,
     game: &Game,
     layout: &BoardLayout,
     pal: &ThemePalette,
@@ -1456,7 +1666,7 @@ fn draw_gameover_summary(
     fade: f32,
 ) {
     let lang = game.lang();
-    draw_rectangle(
+    batch.rect(
         layout.origin_x,
         layout.origin_y,
         layout.board_w,
@@ -1468,25 +1678,20 @@ fn draw_gameover_summary(
     let title = outcome_title(lang, game.outcome, game.game_mode.is_ai_spectator());
     let title_col = match game.outcome {
         Some(
-            crate::types::MatchOutcome::SoloWin
-            | crate::types::MatchOutcome::PlayerWinRivalCrash
-            | crate::types::MatchOutcome::P1WinP2Crash
-            | crate::types::MatchOutcome::ScoreWinP1
-            | crate::types::MatchOutcome::ScoreWinPlayer,
+            MatchOutcome::SoloWin
+            | MatchOutcome::PlayerWinRivalCrash
+            | MatchOutcome::P1WinP2Crash
+            | MatchOutcome::ScoreWinP1
+            | MatchOutcome::ScoreWinPlayer,
         ) => pal.player_head,
-        Some(crate::types::MatchOutcome::P2WinP1Crash | crate::types::MatchOutcome::ScoreWinP2) => {
-            pal.p2_head
-        }
-        Some(
-            crate::types::MatchOutcome::AiWinPlayerCrash | crate::types::MatchOutcome::ScoreWinAi,
-        ) => pal.rival_head,
-        Some(crate::types::MatchOutcome::DrawHeadOn | crate::types::MatchOutcome::ScoreDraw) => {
-            pal.bonus
-        }
+        Some(MatchOutcome::P2WinP1Crash | MatchOutcome::ScoreWinP2) => pal.p2_head,
+        Some(MatchOutcome::AiWinPlayerCrash | MatchOutcome::ScoreWinAi) => pal.rival_head,
+        Some(MatchOutcome::DrawHeadOn | MatchOutcome::ScoreDraw) => pal.bonus,
         _ => pal.apple,
     };
 
     draw_vector_text_centered_fit(
+        batch,
         title,
         cx,
         layout.origin_y + layout.board_h * 0.095 + slide_y * 0.5,
@@ -1561,6 +1766,7 @@ fn draw_gameover_summary(
 
     for (left, right) in left_stats.iter().zip(right_stats.iter()) {
         draw_vector_text_fit(
+            batch,
             left,
             stat_x,
             y,
@@ -1570,6 +1776,7 @@ fn draw_gameover_summary(
             false,
         );
         draw_vector_text_fit(
+            batch,
             right,
             col2_x,
             y,
@@ -1592,6 +1799,7 @@ fn draw_gameover_summary(
     let chart_h = (btn_top - 12.0 - chart_y).clamp(0.0, 150.0);
     if chart_h >= 44.0 {
         draw_run_chart(
+            batch,
             game,
             UiRect::new(chart_x, chart_y, chart_w, chart_h),
             pal,
@@ -1608,6 +1816,7 @@ fn draw_gameover_summary(
             GameOverAction::Menu => (t(lang, "menu"), pal.hud_muted, false),
         };
         draw_ui_button(
+            batch,
             rect,
             label,
             with_alpha(col, fade),
@@ -1615,28 +1824,32 @@ fn draw_gameover_summary(
             rect.contains(mouse),
             primary,
             game.ui_anim.click_pulse,
+            mouse,
         );
     }
 }
 
-fn draw_run_chart(game: &Game, rect: UiRect, pal: &ThemePalette, fade: f32) {
+fn draw_run_chart(
+    batch: &mut ShapeBatch,
+    game: &Game,
+    rect: UiRect,
+    pal: &ThemePalette,
+    fade: f32,
+) {
     let lang = game.lang();
-    draw_rectangle(
+    batch.glass_panel(
         rect.x,
         rect.y,
         rect.w,
         rect.h,
-        with_alpha(Color::from_rgba(12, 16, 26, 210), fade),
-    );
-    draw_rectangle_lines(
-        rect.x,
-        rect.y,
-        rect.w,
-        rect.h,
+        6.0,
         1.2,
-        with_alpha(pal.hud_muted, 0.5 * fade),
+        with_alpha(Color::from_rgba(10, 15, 25, 212), fade),
+        with_alpha(pal.hud_muted, 0.52 * fade),
+        0.2,
     );
     draw_vector_text_fit(
+        batch,
         t(lang, "chart_title"),
         rect.x + 8.0,
         rect.y + 6.0,
@@ -1649,6 +1862,7 @@ fn draw_run_chart(game: &Game, rect: UiRect, pal: &ThemePalette, fade: f32) {
     let samples = &game.stats.samples;
     if samples.len() < 2 {
         draw_vector_text_centered_fit(
+            batch,
             t(lang, "not_enough"),
             rect.x + rect.w * 0.5,
             rect.y + rect.h * 0.58,
@@ -1679,22 +1893,27 @@ fn draw_run_chart(game: &Game, rect: UiRect, pal: &ThemePalette, fade: f32) {
 
         let sy1 = rect.y + pad_t + ph * (1.0 - samples[i].score as f32 / max_score);
         let sy2 = rect.y + pad_t + ph * (1.0 - samples[i + 1].score as f32 / max_score);
-        draw_line(x1, sy1, x2, sy2, 2.2, with_alpha(pal.player_head, fade));
+        batch.line(
+            vec2(x1, sy1),
+            vec2(x2, sy2),
+            2.2,
+            with_alpha(pal.player_head.hdr(1.3), fade),
+        );
 
         let sp1 = rect.y + pad_t + ph * (1.0 - (samples[i].speed_cps - min_spd) / spd_span);
         let sp2 = rect.y + pad_t + ph * (1.0 - (samples[i + 1].speed_cps - min_spd) / spd_span);
-        draw_line(
-            x1,
-            sp1,
-            x2,
-            sp2,
+        batch.line(
+            vec2(x1, sp1),
+            vec2(x2, sp2),
             1.6,
-            with_alpha(pal.frame_portal_b, 0.85 * fade),
+            with_alpha(pal.frame_portal_b.hdr(1.25), 0.85 * fade),
         );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_ui_button(
+    batch: &mut ShapeBatch,
     mut rect: UiRect,
     label: &str,
     accent: Color,
@@ -1702,38 +1921,46 @@ fn draw_ui_button(
     hovered: bool,
     primary: bool,
     click_pulse: f32,
+    mouse: Vec2,
 ) {
-    // Лёгкий spring-отклик при наведении и клике
-    let expand = if hovered {
-        1.8 - click_pulse * 1.4
-    } else {
-        0.0
-    };
-    rect.x -= expand;
-    rect.y -= expand * 0.5;
-    rect.w += expand * 2.0;
-    rect.h += expand;
+    // Пружинный отклик + лёгкое магнитное притяжение к курсору при наведении
+    if hovered {
+        let expand = 2.0 - click_pulse * 1.5;
+        let pull = ((mouse - rect.center()) * 0.045).clamp(vec2(-2.2, -1.6), vec2(2.2, 1.6));
+        rect = rect.expanded(expand, expand * 0.55);
+        rect.x += pull.x;
+        rect.y += pull.y;
+    }
 
     let fill = if hovered {
-        with_alpha(accent, (if primary { 0.36 } else { 0.24 }) * accent.a)
+        with_alpha(accent, (if primary { 0.34 } else { 0.22 }) * accent.a)
     } else if primary {
         with_alpha(accent, 0.16 * accent.a)
     } else {
-        with_alpha(Color::from_rgba(16, 22, 34, 200), accent.a)
+        with_alpha(Color::from_rgba(14, 20, 32, 206), accent.a)
     };
     let border = if hovered || primary {
-        accent
+        accent.hdr(if hovered { 1.45 } else { 1.25 })
     } else {
-        with_alpha(pal.hud_muted, 0.42 * accent.a)
+        with_alpha(pal.hud_muted, 0.44 * accent.a)
     };
-    draw_rectangle(rect.x, rect.y, rect.w, rect.h, fill);
-    draw_rectangle_lines(
+
+    batch.glass_panel(
         rect.x,
         rect.y,
         rect.w,
         rect.h,
+        (rect.h * 0.24).clamp(3.0, 8.0),
         if hovered || primary { 2.0 } else { 1.1 },
+        fill,
         border,
+        if hovered {
+            0.85
+        } else if primary {
+            0.55
+        } else {
+            0.22
+        },
     );
 
     let text_col = if hovered || primary {
@@ -1744,6 +1971,7 @@ fn draw_ui_button(
     let max_w = (rect.w - 10.0).max(20.0);
     let base_sz = (rect.h * if primary { 0.44 } else { 0.46 }).clamp(8.5, 16.5);
     draw_vector_text_centered_fit(
+        batch,
         label,
         rect.x + rect.w * 0.5,
         rect.y + rect.h * 0.5,

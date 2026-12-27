@@ -227,6 +227,56 @@ pub const fn event_drone_label(lang: Lang) -> &'static str {
     }
 }
 
+/// Строки встроенной справки `HOW TO PLAY`.
+pub const fn help_sections(lang: Lang) -> &'static [(&'static str, &'static str)] {
+    match lang {
+        Lang::En => &[
+            (
+                "CONTROLS",
+                "WASD/ARROWS MOVE | SHIFT BOOST | P PAUSE | F11 FULL",
+            ),
+            ("2P LOCAL", "P1: WASD + LSHIFT  |  P2: ARROWS + RSHIFT"),
+            (
+                "BUFFS",
+                "SLOW-MO (TIME) | PHASE (GHOST) | SCISSORS (-5) | MAGNET",
+            ),
+            (
+                "BOOST PADS",
+                "ONE-WAY ARROWS: RIDE WITH FLOW FOR +10 AND SPEED",
+            ),
+            (
+                "NEAR-MISS",
+                "BOOST PAST WALLS/LASERS/RIVALS: +5 AND COMBO EXTEND",
+            ),
+            ("PORTALS", "MATCHING A/B VORTEX PAIRS TELEPORT INSTANTLY"),
+            (
+                "ROGUELITE",
+                "PERKS EVERY 6 APPLES | PAIR SYNERGIES | WAVE 3 EVENTS",
+            ),
+            ("SYNERGIES", "FLW+OVC | LSR+PHS | SRG+SHK | FLW+PHS"),
+        ],
+        Lang::Ru => &[
+            (
+                "УПРАВЛЕНИЕ",
+                "WASD/СТРЕЛКИ ХОД | SHIFT БУСТ | P ПАУЗА | F11 ЭКРАН",
+            ),
+            ("2 ИГРОКА", "P1: WASD + LSHIFT  |  P2: СТРЕЛКИ + RSHIFT"),
+            ("БАФЫ", "ЗАМЕДЛ | ФАЗА (СКВОЗЬ) | НОЖНИЦЫ (-5) | МАГНИТ"),
+            ("БУСТ-ПЛИТЫ", "ВЪЕЗД ПО СТРЕЛКЕ ДАЕТ +10 И РЫВОК СКОРОСТИ"),
+            (
+                "НА ВОЛОСКЕ",
+                "БУСТ ВПЛОТНУЮ К СТЕНЕ/ЛАЗЕРУ: +5 И ПРОДЛЕНИЕ КОМБО",
+            ),
+            ("ПОРТАЛЫ", "ПАРНЫЕ ВИХРИ A/B ТЕЛЕПОРТИРУЮТ МЕЖДУ СОБОЙ"),
+            (
+                "РОГАЛИК",
+                "ПЕРК КАЖДЫЕ 6 ЯБЛОК | СИНЕРГИИ | ИВЕНТЫ НА 3 ВОЛНЕ",
+            ),
+            ("СИНЕРГИИ", "FLW+OVC | LSR+PHS | SRG+SHK | FLW+PHS"),
+        ],
+    }
+}
+
 pub fn t(lang: Lang, key: &str) -> &'static str {
     match (lang, key) {
         (Lang::En, "title") => "NEON SNAKE",
@@ -243,8 +293,14 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::Ru, "leaderboard") => "РЕКОРДЫ",
         (Lang::En, "settings") => "SETTINGS",
         (Lang::Ru, "settings") => "НАСТРОЙКИ",
+        (Lang::En, "how_to_play") => "HOW TO PLAY",
+        (Lang::Ru, "how_to_play") => "СПРАВКА",
+        (Lang::En, "help_short") => "HELP",
+        (Lang::Ru, "help_short") => "СПРАВКА",
         (Lang::En, "paused") => "PAUSED",
         (Lang::Ru, "paused") => "ПАУЗА",
+        (Lang::En, "ready") => "READY",
+        (Lang::Ru, "ready") => "СТАРТ",
         (Lang::En, "resume") => "RESUME [SPACE]",
         (Lang::Ru, "resume") => "ПРОДОЛЖИТЬ",
         (Lang::En, "restart") => "RESTART [R]",
@@ -301,6 +357,8 @@ pub fn t(lang: Lang, key: &str) -> &'static str {
         (Lang::Ru, "chart_title") => "ОЧКИ (ЗЕЛЕН) / СКОРОСТЬ (ГОЛУБ)",
         (Lang::En, "not_enough") => "NOT ENOUGH DATA",
         (Lang::Ru, "not_enough") => "МАЛО ДАННЫХ",
+        (Lang::En, "auto_paused") => "PAUSED (WINDOW UNFOCUSED)",
+        (Lang::Ru, "auto_paused") => "ПАУЗА (ОКНО НЕАКТИВНО)",
         _ => "",
     }
 }

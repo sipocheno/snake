@@ -1,5 +1,6 @@
-use macroquad::prelude::*;
+use glam::{Vec2, Vec3, Vec4, vec2, vec3, vec4};
 use serde::{Deserialize, Serialize};
+use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::rng::DetRng;
 
@@ -7,7 +8,7 @@ pub const GRID_WIDTH: i32 = 20;
 pub const GRID_HEIGHT: i32 = 20;
 pub const TOTAL_CELLS: usize = (GRID_WIDTH * GRID_HEIGHT) as usize;
 
-pub const HUD_HEIGHT: f32 = 86.0;
+pub const HUD_HEIGHT: f32 = 88.0;
 pub const FOOTER_HEIGHT: f32 = 34.0;
 pub const BOARD_PADDING: f32 = 20.0;
 
@@ -35,6 +36,86 @@ pub const NEAR_MISS_COOLDOWN: f32 = 0.45;
 pub const BOOST_PAD_DURATION: f32 = 1.15;
 pub const BOOST_PAD_MULT: f32 = 1.48;
 pub const BOOST_PAD_SCORE: u32 = 10;
+
+/// Обратный отсчёт перед движением после старта, паузы и выбора перка.
+pub const COUNTDOWN_DURATION: f32 = 0.80;
+
+/// Микропаузы симуляции (Hit-stop) для тактильной отдачи.
+pub const HITSTOP_BONUS: f32 = 0.036;
+pub const HITSTOP_SYNERGY: f32 = 0.046;
+pub const HITSTOP_CRASH: f32 = 0.055;
+
+pub const SAVE_SCHEMA_VERSION: u32 = 3;
+
+/// Линейно-совместимый RGBA-цвет с поддержкой HDR-эмиссии (компоненты могут быть > 1.0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+pub const WHITE: Color = Color::new(1.0, 1.0, 1.0, 1.0);
+pub const BLACK: Color = Color::new(0.0, 0.0, 0.0, 1.0);
+
+impl Color {
+    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    pub const fn from_rgba(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+            a: a as f32 / 255.0,
+        }
+    }
+
+    /// Умножает RGB-каналы для честного HDR-свечения (> 1.0 уходит в чистый HDR Bloom).
+    pub const fn hdr(self, emission: f32) -> Self {
+        Self {
+            r: self.r * emission,
+            g: self.g * emission,
+            b: self.b * emission,
+            a: self.a,
+        }
+    }
+
+    pub fn with_alpha(self, alpha: f32) -> Self {
+        Self {
+            a: alpha.clamp(0.0, 1.0),
+            ..self
+        }
+    }
+
+    pub const fn to_array(self) -> [f32; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+
+    pub const fn to_vec3(self) -> Vec3 {
+        vec3(self.r, self.g, self.b)
+    }
+
+    pub const fn to_vec4(self) -> Vec4 {
+        vec4(self.r, self.g, self.b, self.a)
+    }
+}
+
+pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
+pub fn with_alpha(c: Color, alpha: f32) -> Color {
+    c.with_alpha(alpha)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 pub enum Lang {
@@ -151,6 +232,15 @@ impl Direction {
         }
     }
 
+    pub const fn vec2(self) -> Vec2 {
+        match self {
+            Self::Up => vec2(0.0, -1.0),
+            Self::Down => vec2(0.0, 1.0),
+            Self::Left => vec2(-1.0, 0.0),
+            Self::Right => vec2(1.0, 0.0),
+        }
+    }
+
     pub const fn is_opposite(self, other: Self) -> bool {
         matches!(
             (self, other),
@@ -159,6 +249,15 @@ impl Direction {
                 | (Self::Left, Self::Right)
                 | (Self::Right, Self::Left)
         )
+    }
+
+    pub const fn opposite(self) -> Self {
+        match self {
+            Self::Up => Self::Down,
+            Self::Down => Self::Up,
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
     }
 }
 
@@ -417,6 +516,7 @@ pub enum GameState {
     Menu,
     Settings,
     Leaderboard,
+    HowToPlay,
     Playing,
     Paused,
     PerkSelect,
@@ -669,8 +769,10 @@ impl DailyChallengeInfo {
 }
 
 pub fn utc_today_ymd() -> (i32, u32, u32) {
-    let secs = macroquad::miniquad::date::now();
-    let z = (secs / 86_400.0).floor() as i64 + 719_468;
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    let z = secs.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097) as u64;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
@@ -762,9 +864,15 @@ pub struct GhostStep {
     pub tick: u64,
 }
 
+fn default_schema_version() -> u32 {
+    SAVE_SCHEMA_VERSION
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReplayData {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
     pub seed: u64,
     pub game_mode: GameMode,
     pub map_mode: MapMode,
@@ -784,6 +892,7 @@ pub struct ReplayData {
 impl Default for ReplayData {
     fn default() -> Self {
         Self {
+            schema_version: SAVE_SCHEMA_VERSION,
             seed: 1,
             game_mode: GameMode::Solo,
             map_mode: MapMode::Open,
@@ -805,7 +914,7 @@ impl Default for ReplayData {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DebugOverlay {
     pub enabled: bool,
-    /// 0 = none, 1 = Hamiltonian cycle, 2 = flood-fill heatmap
+    /// 0 = нет, 1 = гамильтонов цикл, 2 = тепловая карта flood-fill
     pub board_layer: u8,
 }
 
@@ -825,9 +934,25 @@ impl UiRect {
     pub fn contains(&self, p: Vec2) -> bool {
         p.x >= self.x && p.x <= self.x + self.w && p.y >= self.y && p.y <= self.y + self.h
     }
+
+    pub fn center(&self) -> Vec2 {
+        vec2(self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+
+    pub fn expanded(&self, dx: f32, dy: f32) -> Self {
+        Self {
+            x: self.x - dx,
+            y: self.y - dy,
+            w: (self.w + dx * 2.0).max(1.0),
+            h: (self.h + dy * 2.0).max(1.0),
+        }
+    }
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct BoardLayout {
+    pub screen_w: f32,
+    pub screen_h: f32,
     pub origin_x: f32,
     pub origin_y: f32,
     pub cell: f32,
@@ -836,9 +961,9 @@ pub struct BoardLayout {
 }
 
 impl BoardLayout {
-    pub fn compute(shake_offset: Vec2) -> Self {
-        let sw = screen_width();
-        let sh = screen_height();
+    pub fn compute(screen_w: f32, screen_h: f32, shake_offset: Vec2) -> Self {
+        let sw = screen_w.max(320.0);
+        let sh = screen_h.max(360.0);
         let avail_w = (sw - BOARD_PADDING * 2.0).max(160.0);
         let avail_h = (sh - HUD_HEIGHT - FOOTER_HEIGHT - BOARD_PADDING * 2.0).max(160.0);
 
@@ -849,11 +974,13 @@ impl BoardLayout {
 
         let board_w = cell * GRID_WIDTH as f32;
         let board_h = cell * GRID_HEIGHT as f32;
-        let origin_x = ((sw - board_w) / 2.0).floor() + shake_offset.x;
-        let origin_y = (HUD_HEIGHT + (sh - HUD_HEIGHT - FOOTER_HEIGHT - board_h) / 2.0).floor()
+        let origin_x = ((sw - board_w) * 0.5).floor() + shake_offset.x;
+        let origin_y = (HUD_HEIGHT + (sh - HUD_HEIGHT - FOOTER_HEIGHT - board_h) * 0.5).floor()
             + shake_offset.y;
 
         Self {
+            screen_w: sw,
+            screen_h: sh,
             origin_x,
             origin_y,
             cell,
@@ -917,18 +1044,4 @@ pub fn manhattan_dist(a: Point, b: Point, wall_mode: WallMode) -> i32 {
         dy = dy.min(GRID_HEIGHT - dy);
     }
     dx + dy
-}
-
-pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    let t = t.clamp(0.0, 1.0);
-    Color::new(
-        a.r + (b.r - a.r) * t,
-        a.g + (b.g - a.g) * t,
-        a.b + (b.b - a.b) * t,
-        a.a + (b.a - a.a) * t,
-    )
-}
-
-pub fn with_alpha(c: Color, alpha: f32) -> Color {
-    Color::new(c.r, c.g, c.b, alpha.clamp(0.0, 1.0))
 }

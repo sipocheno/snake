@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::types::{
-    AiStrategy, GameMode, MapMode, PostFxMode, ReplayData, SpeedPreset, ThemeId, UserSettings,
-    WallMode,
+    AiStrategy, GameMode, MapMode, PostFxMode, ReplayData, SAVE_SCHEMA_VERSION, SpeedPreset,
+    ThemeId, UserSettings, WallMode,
 };
 
 fn default_true() -> bool {
@@ -13,6 +13,10 @@ fn default_true() -> bool {
 
 fn default_ai2() -> AiStrategy {
     AiStrategy::Voronoi
+}
+
+fn default_schema() -> u32 {
+    SAVE_SCHEMA_VERSION
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -36,6 +40,8 @@ pub struct LeaderboardRow {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SaveData {
+    #[serde(default = "default_schema")]
+    pub schema_version: u32,
     pub best_score: u32,
     pub vs_ai_wins: u32,
     pub speed_preset: SpeedPreset,
@@ -63,6 +69,7 @@ pub struct SaveData {
 impl Default for SaveData {
     fn default() -> Self {
         Self {
+            schema_version: SAVE_SCHEMA_VERSION,
             best_score: 0,
             vs_ai_wins: 0,
             speed_preset: SpeedPreset::default(),
@@ -254,6 +261,17 @@ impl SaveData {
         }
     }
 
+    fn sanitize(mut self) -> Self {
+        if self.schema_version != SAVE_SCHEMA_VERSION {
+            return Self::default();
+        }
+        self.settings.sfx_volume = self.settings.sfx_volume.clamp(0.0, 1.0);
+        self.settings.music_volume = self.settings.music_volume.clamp(0.0, 1.0);
+        self.settings.bloom_intensity = self.settings.bloom_intensity.clamp(0.0, 1.5);
+        self.settings.shake_intensity = self.settings.shake_intensity.clamp(0.0, 1.4);
+        self
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn config_dir() -> std::path::PathBuf {
         use std::path::PathBuf;
@@ -261,10 +279,10 @@ impl SaveData {
         #[cfg(target_os = "windows")]
         {
             if let Some(appdata) = std::env::var_os("APPDATA") {
-                return PathBuf::from(appdata).join("neon_snake");
+                return PathBuf::from(appdata).join("neon_snake_v2");
             }
             if let Some(profile) = std::env::var_os("USERPROFILE") {
-                return PathBuf::from(profile).join(".config").join("neon_snake");
+                return PathBuf::from(profile).join(".config").join("neon_snake_v2");
             }
         }
 
@@ -274,7 +292,7 @@ impl SaveData {
                 return PathBuf::from(home)
                     .join("Library")
                     .join("Application Support")
-                    .join("neon_snake");
+                    .join("neon_snake_v2");
             }
         }
 
@@ -283,14 +301,14 @@ impl SaveData {
             if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
                 && !xdg.is_empty()
             {
-                return PathBuf::from(xdg).join("neon_snake");
+                return PathBuf::from(xdg).join("neon_snake_v2");
             }
             if let Some(home) = std::env::var_os("HOME") {
-                return PathBuf::from(home).join(".config").join("neon_snake");
+                return PathBuf::from(home).join(".config").join("neon_snake_v2");
             }
         }
 
-        std::env::temp_dir()
+        std::env::temp_dir().join("neon_snake_v2")
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -303,32 +321,46 @@ impl SaveData {
         Self::config_dir().join("replay_export.json")
     }
 
+    /// Атомарная запись через временный файл + rename с fsync, защищающая от порчи JSON.
     #[cfg(not(target_arch = "wasm32"))]
-    fn legacy_path() -> Option<std::path::PathBuf> {
-        std::env::var_os("HOME").map(|h| {
-            std::path::PathBuf::from(h)
-                .join(".config")
-                .join("neon_snake")
-                .join("save.json")
-        })
+    fn atomic_write(path: &std::path::Path, content: &str) -> bool {
+        use std::io::Write;
+
+        if let Some(parent) = path.parent()
+            && std::fs::create_dir_all(parent).is_err()
+        {
+            return false;
+        }
+        let tmp = path.with_extension("json.tmp");
+        let Ok(mut file) = std::fs::File::create(&tmp) else {
+            return false;
+        };
+        if file.write_all(content.as_bytes()).is_err() || file.sync_all().is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return false;
+        }
+        drop(file);
+
+        if std::fs::rename(&tmp, path).is_ok() {
+            return true;
+        }
+        // На Windows rename поверх существующего файла может вернуть ошибку
+        let _ = std::fs::remove_file(path);
+        if std::fs::rename(&tmp, path).is_ok() {
+            true
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+            false
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load() -> Self {
         let primary = Self::primary_path();
-        if let Some(data) = std::fs::read_to_string(&primary)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+        if let Ok(raw) = std::fs::read_to_string(&primary)
+            && let Ok(data) = serde_json::from_str::<Self>(&raw)
         {
-            return data;
-        }
-        if let Some(legacy) = Self::legacy_path()
-            && legacy != primary
-            && let Some(data) = std::fs::read_to_string(&legacy)
-                .ok()
-                .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
-        {
-            return data;
+            return data.sanitize();
         }
         Self::default()
     }
@@ -336,68 +368,69 @@ impl SaveData {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn save(&self) {
         let path = Self::primary_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+            let _ = Self::atomic_write(&path, &json);
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn export_replay_json(replay: &ReplayData) -> bool {
         let path = Self::replay_export_path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         serde_json::to_string(replay)
             .ok()
-            .is_some_and(|json| std::fs::write(path, json).is_ok())
+            .is_some_and(|json| Self::atomic_write(&path, &json))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn import_replay_json() -> Option<ReplayData> {
         let path = Self::replay_export_path();
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<ReplayData>(&raw).ok())
+        let raw = std::fs::read_to_string(path).ok()?;
+        let rep = serde_json::from_str::<ReplayData>(&raw).ok()?;
+        (rep.schema_version == SAVE_SCHEMA_VERSION).then_some(rep)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn web_storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok().flatten()
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn load() -> Self {
-        if let Ok(storage) = quad_storage::STORAGE.lock()
-            && let Some(raw) = storage.get("neon_snake_save_v2")
+        if let Some(storage) = Self::web_storage()
+            && let Ok(Some(raw)) = storage.get_item("neon_snake_save_v3")
             && let Ok(data) = serde_json::from_str::<Self>(&raw)
         {
-            return data;
+            return data.sanitize();
         }
         Self::default()
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn save(&self) {
-        if let Ok(json) = serde_json::to_string(self)
-            && let Ok(mut storage) = quad_storage::STORAGE.lock()
+        if let Some(storage) = Self::web_storage()
+            && let Ok(json) = serde_json::to_string(self)
         {
-            storage.set("neon_snake_save_v2", &json);
+            let _ = storage.set_item("neon_snake_save_v3", &json);
         }
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn export_replay_json(replay: &ReplayData) -> bool {
-        if let Ok(json) = serde_json::to_string(replay)
-            && let Ok(mut storage) = quad_storage::STORAGE.lock()
+        if let Some(storage) = Self::web_storage()
+            && let Ok(json) = serde_json::to_string(replay)
         {
-            storage.set("neon_snake_replay_export", &json);
-            return true;
+            return storage
+                .set_item("neon_snake_replay_export_v3", &json)
+                .is_ok();
         }
         false
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn import_replay_json() -> Option<ReplayData> {
-        let storage = quad_storage::STORAGE.lock().ok()?;
-        let raw = storage.get("neon_snake_replay_export")?;
-        serde_json::from_str::<ReplayData>(&raw).ok()
+        let storage = Self::web_storage()?;
+        let raw = storage.get_item("neon_snake_replay_export_v3").ok()??;
+        let rep = serde_json::from_str::<ReplayData>(&raw).ok()?;
+        (rep.schema_version == SAVE_SCHEMA_VERSION).then_some(rep)
     }
 }

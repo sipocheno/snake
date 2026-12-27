@@ -1,10 +1,10 @@
 use std::f32::consts::TAU;
 
-use macroquad::prelude::*;
+use glam::{Vec2, vec2};
 
-use crate::types::lerp_color;
+use crate::types::{Color, WHITE, lerp_color};
 
-const MAX_PARTICLES: usize = 512;
+const MAX_PARTICLES: usize = 640;
 
 pub struct Particle {
     pub pos: Vec2,
@@ -13,6 +13,7 @@ pub struct Particle {
     pub life: f32,
     pub max_life: f32,
     pub color: Color,
+    pub stretch: bool,
 }
 
 pub struct Shockwave {
@@ -40,7 +41,7 @@ pub struct FxSystem {
     pub shake: f32,
     pub flash_alpha: f32,
     pub flash_color: Color,
-    /// Отдельный визуальный PRNG, чтобы FX никогда не влиял на детерминизм геймплея.
+    /// Отдельный визуальный PRNG, чтобы FX никогда не влиял на детерминизм симуляции.
     rng: fastrand::Rng,
 }
 
@@ -53,9 +54,9 @@ impl Default for FxSystem {
 impl FxSystem {
     pub fn new() -> Self {
         Self {
-            particles: Vec::with_capacity(160),
-            shockwaves: Vec::with_capacity(12),
-            popups: Vec::with_capacity(20),
+            particles: Vec::with_capacity(192),
+            shockwaves: Vec::with_capacity(16),
+            popups: Vec::with_capacity(24),
             shake: 0.0,
             flash_alpha: 0.0,
             flash_color: WHITE,
@@ -71,10 +72,10 @@ impl FxSystem {
         let room = MAX_PARTICLES.saturating_sub(self.particles.len());
         for _ in 0..count.min(room) {
             let angle = self.rand_range(0.0, TAU);
-            let speed = self.rand_range(0.6, max_speed);
-            let life = self.rand_range(0.28, 0.62);
-            let radius = self.rand_range(0.08, 0.20);
-            let tint = self.rand_range(0.0, 0.35);
+            let speed = self.rand_range(0.8, max_speed);
+            let life = self.rand_range(0.28, 0.64);
+            let radius = self.rand_range(0.07, 0.18);
+            let tint = self.rand_range(0.0, 0.38);
             self.particles.push(Particle {
                 pos,
                 vel: vec2(angle.cos() * speed, angle.sin() * speed),
@@ -82,6 +83,35 @@ impl FxSystem {
                 life,
                 max_life: life,
                 color: lerp_color(color, WHITE, tint),
+                stretch: true,
+            });
+        }
+    }
+
+    pub fn spawn_directional_sparks(
+        &mut self,
+        pos: Vec2,
+        dir: Vec2,
+        count: usize,
+        color: Color,
+        max_speed: f32,
+    ) {
+        let room = MAX_PARTICLES.saturating_sub(self.particles.len());
+        let base_angle = dir.y.atan2(dir.x);
+        for _ in 0..count.min(room) {
+            let angle = base_angle + self.rand_range(-0.65, 0.65);
+            let speed = self.rand_range(1.4, max_speed);
+            let life = self.rand_range(0.22, 0.46);
+            let radius = self.rand_range(0.06, 0.14);
+            let tint = self.rand_range(0.15, 0.5);
+            self.particles.push(Particle {
+                pos,
+                vel: vec2(angle.cos() * speed, angle.sin() * speed),
+                radius,
+                life,
+                max_life: life,
+                color: lerp_color(color, WHITE, tint),
+                stretch: true,
             });
         }
     }
@@ -92,9 +122,9 @@ impl FxSystem {
         }
         let ox = self.rand_range(-0.18, 0.18);
         let oy = self.rand_range(-0.18, 0.18);
-        let vx = self.rand_range(-0.9, 0.9);
-        let vy = self.rand_range(-0.9, 0.9);
-        let radius = self.rand_range(0.08, 0.16);
+        let vx = self.rand_range(-1.1, 1.1);
+        let vy = self.rand_range(-1.1, 1.1);
+        let radius = self.rand_range(0.07, 0.15);
         self.particles.push(Particle {
             pos: pos + vec2(ox, oy),
             vel: vec2(vx, vy),
@@ -102,6 +132,7 @@ impl FxSystem {
             life: 0.28,
             max_life: 0.28,
             color,
+            stretch: false,
         });
     }
 
@@ -147,7 +178,7 @@ impl FxSystem {
 
     pub fn update(&mut self, dt: f32) {
         self.shake = (self.shake - dt * 28.0).max(0.0);
-        self.flash_alpha = (self.flash_alpha - dt * 1.4).max(0.0);
+        self.flash_alpha = (self.flash_alpha - dt * 1.45).max(0.0);
 
         for p in &mut self.particles {
             p.pos += p.vel * dt;

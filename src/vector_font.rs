@@ -1,6 +1,7 @@
-use macroquad::prelude::*;
+use glam::vec2;
 
-use crate::types::with_alpha;
+use crate::gfx::ShapeBatch;
+use crate::types::{Color, with_alpha};
 
 type Seg = (f32, f32, f32, f32);
 
@@ -25,14 +26,23 @@ pub fn fit_vector_size(text: &str, desired: f32, max_w: f32) -> f32 {
     }
 }
 
-/// Рисует процедурный неоновый векторный текст (капсулы + опциональное свечение для Bloom).
-pub fn draw_vector_text(text: &str, x: f32, y: f32, size: f32, color: Color, glow: bool) {
+/// Рисует процедурный векторный текст (`EN / RU`) через GPU SDF-капсулы с HDR-свечением.
+pub fn draw_vector_text(
+    batch: &mut ShapeBatch,
+    text: &str,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: Color,
+    glow: bool,
+) {
     let glyph_w = size * 0.56;
     let glyph_h = size;
     let advance = glyph_w + size * 0.16;
-    let stroke = (size * 0.095).clamp(1.15, 4.4);
-    let glow_stroke = stroke * 2.4;
-    let glow_col = with_alpha(color, color.a * 0.24);
+    let radius = (size * 0.052).clamp(0.65, 2.4);
+    let glow_radius = radius * 2.55;
+    let glow_col = with_alpha(color.hdr(1.35), color.a * 0.24);
+    let core_col = if glow { color.hdr(1.42) } else { color };
 
     let mut cx = x;
     for raw_ch in text.chars() {
@@ -41,24 +51,24 @@ pub fn draw_vector_text(text: &str, x: f32, y: f32, size: f32, color: Color, glo
         if !segs.is_empty() {
             if glow {
                 for &(x1, y1, x2, y2) in segs {
-                    draw_capsule_seg(
-                        cx + x1 * glyph_w,
-                        y + y1 * glyph_h,
-                        cx + x2 * glyph_w,
-                        y + y2 * glyph_h,
-                        glow_stroke,
+                    batch.capsule(
+                        vec2(cx + x1 * glyph_w, y + y1 * glyph_h),
+                        vec2(cx + x2 * glyph_w, y + y2 * glyph_h),
+                        glow_radius,
+                        glow_radius,
                         glow_col,
+                        0.0,
                     );
                 }
             }
             for &(x1, y1, x2, y2) in segs {
-                draw_capsule_seg(
-                    cx + x1 * glyph_w,
-                    y + y1 * glyph_h,
-                    cx + x2 * glyph_w,
-                    y + y2 * glyph_h,
-                    stroke,
-                    color,
+                batch.capsule(
+                    vec2(cx + x1 * glyph_w, y + y1 * glyph_h),
+                    vec2(cx + x2 * glyph_w, y + y2 * glyph_h),
+                    radius,
+                    radius,
+                    core_col,
+                    0.0,
                 );
             }
         }
@@ -66,7 +76,9 @@ pub fn draw_vector_text(text: &str, x: f32, y: f32, size: f32, color: Color, glo
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_vector_text_fit(
+    batch: &mut ShapeBatch,
     text: &str,
     x: f32,
     y: f32,
@@ -76,10 +88,11 @@ pub fn draw_vector_text_fit(
     glow: bool,
 ) {
     let sz = fit_vector_size(text, desired_size, max_w);
-    draw_vector_text(text, x, y, sz, color, glow);
+    draw_vector_text(batch, text, x, y, sz, color, glow);
 }
 
 pub fn draw_vector_text_centered(
+    batch: &mut ShapeBatch,
     text: &str,
     center_x: f32,
     center_y: f32,
@@ -89,6 +102,7 @@ pub fn draw_vector_text_centered(
 ) {
     let w = measure_vector_text(text, size);
     draw_vector_text(
+        batch,
         text,
         center_x - w * 0.5,
         center_y - size * 0.5,
@@ -98,7 +112,9 @@ pub fn draw_vector_text_centered(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_vector_text_centered_fit(
+    batch: &mut ShapeBatch,
     text: &str,
     center_x: f32,
     center_y: f32,
@@ -108,14 +124,7 @@ pub fn draw_vector_text_centered_fit(
     glow: bool,
 ) {
     let sz = fit_vector_size(text, desired_size, max_w);
-    draw_vector_text_centered(text, center_x, center_y, sz, color, glow);
-}
-
-fn draw_capsule_seg(x1: f32, y1: f32, x2: f32, y2: f32, thickness: f32, color: Color) {
-    let r = thickness * 0.5;
-    draw_line(x1, y1, x2, y2, thickness, color);
-    draw_circle(x1, y1, r, color);
-    draw_circle(x2, y2, r, color);
+    draw_vector_text_centered(batch, text, center_x, center_y, sz, color, glow);
 }
 
 fn normalize_char(c: char) -> char {
@@ -220,7 +229,7 @@ fn glyph_segments(ch: char) -> &'static [Seg] {
             (0.16, 0.52, 1.0, 0.52),
         ],
 
-        // Латиница A..Z (и совпадающие кириллические глифы)
+        // Латиница A..Z и совпадающая кириллица
         'A' | 'А' => &[
             (0.0, 1.0, 0.5, 0.0),
             (0.5, 0.0, 1.0, 1.0),
@@ -397,7 +406,7 @@ fn glyph_segments(ch: char) -> &'static [Seg] {
             (0.04, 1.0, 0.96, 1.0),
         ],
 
-        // Остальная базовая кириллица
+        // Кириллица
         'Б' => &[
             (0.95, 0.0, 0.08, 0.0),
             (0.08, 0.0, 0.08, 1.0),
@@ -613,6 +622,7 @@ fn glyph_segments(ch: char) -> &'static [Seg] {
             (0.06, 0.34, 0.94, 0.34),
             (0.06, 0.66, 0.94, 0.66),
         ],
+        '^' => &[(0.12, 0.65, 0.5, 0.18), (0.5, 0.18, 0.88, 0.65)],
         _ => &[],
     }
 }

@@ -1,41 +1,67 @@
-use macroquad::prelude::*;
+use glam::vec2;
+use winit::keyboard::KeyCode;
 
-use crate::audio::AudioBank;
+use crate::audio::{AudioEngine, SfxKind};
 use crate::game::Game;
 use crate::i18n::t;
-use crate::input::{GamepadFrame, mouse_pos_vec2};
+use crate::input::InputState;
 use crate::storage::SaveData;
 use crate::types::{BoardLayout, Direction, GameMode, GameState, ReplayInput, SpeedPreset};
 use crate::ui::{
-    GameOverAction, LeaderboardAction, MenuAction, PauseAction, ReplayAction, SettingsAction,
-    gameover_buttons, leaderboard_buttons, menu_buttons, pause_buttons, perk_card_rects,
-    replay_controls, settings_buttons, spectator_speed_rect,
+    GameOverAction, HowToPlayAction, LeaderboardAction, MenuAction, PauseAction, ReplayAction,
+    SettingsAction, gameover_buttons, help_buttons, leaderboard_buttons, menu_buttons,
+    pause_buttons, perk_card_rects, replay_controls, settings_buttons, spectator_speed_rect,
 };
 
 impl Game {
-    pub fn handle_input(&mut self, audio: &mut AudioBank, pad: &GamepadFrame) {
-        self.gamepad_connected = pad.connected;
-        let mouse = mouse_pos_vec2();
-        let clicked = is_mouse_button_pressed(MouseButton::Left);
-        let layout = BoardLayout::compute(self.shake_offset);
+    pub fn handle_input(
+        &mut self,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        screen_w: f32,
+        screen_h: f32,
+    ) {
+        self.gamepad_connected = input.gamepad.connected;
+        if input.any_gesture {
+            audio.try_open_stream();
+        }
+
+        // Автопауза при потере фокуса окна (не мешает AI-бенчмарку)
+        if input.focus_lost && self.state == GameState::Playing && !self.game_mode.is_ai_spectator()
+        {
+            self.state = GameState::Paused;
+            self.countdown_timer = 0.0;
+            self.ui_anim.trigger_overlay(false);
+            self.clear_boosts_for_interrupt(true);
+            let msg = t(self.lang(), "auto_paused").to_owned();
+            self.ui_anim.show_toast(msg);
+            return;
+        }
+
+        let mouse = input.mouse_pos;
+        let clicked = input.mouse_left_pressed;
+        let layout = BoardLayout::compute(screen_w, screen_h, self.shake_offset);
+
+        // Тактильный звук ховера UI-кнопок
+        self.update_ui_hover(mouse, &layout, audio);
 
         // Глобальные хоткеи
-        if is_key_pressed(KeyCode::F2) {
+        if input.is_key_pressed(KeyCode::F2) {
             self.debug.enabled = !self.debug.enabled;
             if self.debug.enabled && self.debug.board_layer == 0 {
                 self.debug.board_layer = 1;
             }
             self.refresh_ai_paths();
-            audio.play(&audio.toggle, 0.22);
+            audio.play(SfxKind::Toggle, 0.22);
         }
 
-        if is_key_pressed(KeyCode::F3) {
+        if input.is_key_pressed(KeyCode::F3) {
             self.debug.board_layer = (self.debug.board_layer + 1) % 3;
             self.refresh_ai_paths();
-            audio.play(&audio.toggle, 0.22);
+            audio.play(SfxKind::Toggle, 0.22);
         }
 
-        if is_key_pressed(KeyCode::M) {
+        if input.is_key_pressed(KeyCode::KeyM) {
             audio.muted = !audio.muted;
             if audio.muted {
                 audio.stop_music();
@@ -45,45 +71,45 @@ impl Game {
             self.persist_settings(audio);
         }
 
-        if is_key_pressed(KeyCode::K) {
+        if input.is_key_pressed(KeyCode::KeyK) {
             audio.music_enabled = !audio.music_enabled;
             if audio.music_enabled && !audio.muted {
                 audio.ensure_music_started();
             } else {
                 audio.stop_music();
             }
-            audio.play(&audio.toggle, 0.22);
+            audio.play(SfxKind::Toggle, 0.22);
             self.persist_settings(audio);
         }
 
-        if is_key_pressed(KeyCode::F) {
+        if input.is_key_pressed(KeyCode::KeyF) {
             self.postfx_mode = self.postfx_mode.next();
-            audio.play(&audio.toggle, 0.25);
+            audio.play(SfxKind::Toggle, 0.25);
             self.persist_settings(audio);
         }
 
-        if is_key_pressed(KeyCode::T) {
+        if input.is_key_pressed(KeyCode::KeyT) {
             let next_theme = self.theme.id.next();
             self.theme.set_theme(next_theme);
-            audio.play(&audio.toggle, 0.25);
+            audio.play(SfxKind::Toggle, 0.25);
             self.persist_settings(audio);
             self.spring_grid
                 .apply_explosive_force(vec2(10.0, 10.0), 22.0, 8.0);
         }
 
-        if is_key_pressed(KeyCode::L) {
+        if input.is_key_pressed(KeyCode::KeyL) {
             self.lighting_enabled = !self.lighting_enabled;
-            audio.play(&audio.toggle, 0.24);
+            audio.play(SfxKind::Toggle, 0.24);
             self.persist_settings(audio);
         }
 
-        if is_key_pressed(KeyCode::Y) {
+        if input.is_key_pressed(KeyCode::KeyY) {
             self.save.settings.lang = self.save.settings.lang.toggle();
-            audio.play(&audio.toggle, 0.22);
+            audio.play(SfxKind::Toggle, 0.22);
             self.persist_settings(audio);
         }
 
-        if is_key_pressed(KeyCode::N) && self.state != GameState::Replay {
+        if input.is_key_pressed(KeyCode::KeyN) && self.state != GameState::Replay {
             self.ai_strategy = self.ai_strategy.next();
             if self.state == GameState::Playing {
                 self.recorder.record_event(
@@ -93,11 +119,11 @@ impl Game {
                 );
             }
             self.refresh_ai_paths();
-            audio.play(&audio.toggle, 0.24);
+            audio.play(SfxKind::Toggle, 0.24);
             self.persist_settings(audio);
         }
 
-        if is_key_pressed(KeyCode::B)
+        if input.is_key_pressed(KeyCode::KeyB)
             && !matches!(
                 self.game_mode,
                 GameMode::Local2P | GameMode::Daily | GameMode::AiSpectator
@@ -108,6 +134,7 @@ impl Game {
                     | GameState::PerkSelect
                     | GameState::Settings
                     | GameState::Leaderboard
+                    | GameState::HowToPlay
             )
         {
             self.ai_enabled = !self.ai_enabled;
@@ -120,46 +147,116 @@ impl Game {
                 );
             }
             self.refresh_ai_paths();
-            audio.play(&audio.toggle, 0.30);
+            audio.play(SfxKind::Toggle, 0.30);
         }
 
         match self.state {
-            GameState::Menu => self.handle_menu_input(audio, pad, mouse, clicked, &layout),
-            GameState::Settings => self.handle_settings_input(audio, pad, mouse, clicked, &layout),
-            GameState::Leaderboard => {
-                self.handle_leaderboard_input(audio, pad, mouse, clicked, &layout)
+            GameState::Menu => self.handle_menu_input(input, audio, mouse, clicked, &layout),
+            GameState::Settings => {
+                self.handle_settings_input(input, audio, mouse, clicked, &layout)
             }
-            GameState::Playing => self.handle_playing_input(audio, pad, mouse, clicked, &layout),
-            GameState::PerkSelect => self.handle_perk_input(audio, pad, mouse, clicked, &layout),
-            GameState::Paused => self.handle_paused_input(audio, pad, mouse, clicked, &layout),
-            GameState::Replay => self.handle_replay_input(audio, pad, mouse, clicked, &layout),
+            GameState::Leaderboard => {
+                self.handle_leaderboard_input(input, audio, mouse, clicked, &layout)
+            }
+            GameState::HowToPlay => self.handle_help_input(input, audio, mouse, clicked, &layout),
+            GameState::Playing => self.handle_playing_input(input, audio, mouse, clicked, &layout),
+            GameState::PerkSelect => self.handle_perk_input(input, audio, mouse, clicked, &layout),
+            GameState::Paused => self.handle_paused_input(input, audio, mouse, clicked, &layout),
+            GameState::Replay => self.handle_replay_input(input, audio, mouse, clicked, &layout),
             GameState::GameOver | GameState::Won => {
-                self.handle_gameover_input(audio, pad, mouse, clicked, &layout)
+                self.handle_gameover_input(input, audio, mouse, clicked, &layout)
             }
         }
     }
 
+    fn update_ui_hover(
+        &mut self,
+        mouse: glam::Vec2,
+        layout: &BoardLayout,
+        audio: &mut AudioEngine,
+    ) {
+        let hovered: Option<u32> = match self.state {
+            GameState::Menu => menu_buttons(self, layout)
+                .into_iter()
+                .enumerate()
+                .find(|(_, (r, _))| r.contains(mouse))
+                .map(|(i, _)| 100 + i as u32),
+            GameState::Settings => settings_buttons(layout)
+                .into_iter()
+                .enumerate()
+                .find(|(_, (r, _))| r.contains(mouse))
+                .map(|(i, _)| 200 + i as u32),
+            GameState::Leaderboard => leaderboard_buttons(self, layout)
+                .into_iter()
+                .enumerate()
+                .find(|(_, (r, _))| r.contains(mouse))
+                .map(|(i, _)| 300 + i as u32),
+            GameState::HowToPlay => help_buttons(layout)
+                .into_iter()
+                .enumerate()
+                .find(|(_, (r, _))| r.contains(mouse))
+                .map(|(i, _)| 400 + i as u32),
+            GameState::Paused => pause_buttons(layout)
+                .into_iter()
+                .enumerate()
+                .find(|(_, (r, _))| r.contains(mouse))
+                .map(|(i, _)| 500 + i as u32),
+            GameState::PerkSelect => perk_card_rects(layout)
+                .into_iter()
+                .enumerate()
+                .find(|(_, r)| r.contains(mouse))
+                .map(|(i, _)| 600 + i as u32),
+            GameState::GameOver | GameState::Won => gameover_buttons(self, layout)
+                .into_iter()
+                .enumerate()
+                .find(|(_, (r, _))| r.contains(mouse))
+                .map(|(i, _)| 700 + i as u32),
+            GameState::Replay => {
+                let (btns, _) = replay_controls(layout);
+                btns.into_iter()
+                    .enumerate()
+                    .find(|(_, (r, _))| r.contains(mouse))
+                    .map(|(i, _)| 800 + i as u32)
+            }
+            GameState::Playing => {
+                if self.game_mode.is_ai_spectator() && spectator_speed_rect(layout).contains(mouse)
+                {
+                    Some(900)
+                } else {
+                    None
+                }
+            }
+        };
+
+        if hovered.is_some() && hovered != self.ui_anim.hovered_id {
+            audio.play(SfxKind::UiHover, 0.20);
+        }
+        self.ui_anim.hovered_id = hovered;
+    }
+
     fn handle_menu_input(
         &mut self,
-        audio: &mut AudioBank,
-        pad: &GamepadFrame,
-        mouse: Vec2,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
         clicked: bool,
         layout: &BoardLayout,
     ) {
+        let pad = &input.gamepad;
         let mut changed = false;
         let mut rebuild = false;
+        let confirm_enter = input.is_key_pressed(KeyCode::Enter) && !input.is_alt_down();
 
-        if is_key_pressed(KeyCode::Key1) {
+        if input.is_key_pressed(KeyCode::Digit1) {
             self.speed_preset = SpeedPreset::Chill;
             changed = true;
-        } else if is_key_pressed(KeyCode::Key2) {
+        } else if input.is_key_pressed(KeyCode::Digit2) {
             self.speed_preset = SpeedPreset::Classic;
             changed = true;
-        } else if is_key_pressed(KeyCode::Key3) {
+        } else if input.is_key_pressed(KeyCode::Digit3) {
             self.speed_preset = SpeedPreset::Turbo;
             changed = true;
-        } else if is_key_pressed(KeyCode::V) {
+        } else if input.is_key_pressed(KeyCode::KeyV) {
             self.game_mode = self.game_mode.next();
             if matches!(self.game_mode, GameMode::Local2P | GameMode::Daily) {
                 self.ai_enabled = false;
@@ -168,36 +265,42 @@ impl Game {
             }
             changed = true;
             rebuild = true;
-        } else if is_key_pressed(KeyCode::G) && self.game_mode != GameMode::Daily {
+        } else if input.is_key_pressed(KeyCode::KeyG) && self.game_mode != GameMode::Daily {
             self.map_mode = self.map_mode.next();
             changed = true;
             rebuild = true;
-        } else if is_key_pressed(KeyCode::X) && self.game_mode != GameMode::Daily {
+        } else if input.is_key_pressed(KeyCode::KeyX) && self.game_mode != GameMode::Daily {
             self.lasers_enabled = !self.lasers_enabled;
             changed = true;
             rebuild = true;
-        } else if is_key_pressed(KeyCode::Tab) && self.game_mode != GameMode::Daily {
+        } else if input.is_key_pressed(KeyCode::Tab) && self.game_mode != GameMode::Daily {
             self.wall_mode = self.wall_mode.toggle();
             changed = true;
             rebuild = true;
-        } else if is_key_pressed(KeyCode::H) {
+        } else if input.is_key_pressed(KeyCode::KeyH) {
             self.leaderboard_scroll = 0;
             self.state = GameState::Leaderboard;
             self.ui_anim.trigger_overlay(false);
-            audio.play(&audio.toggle, 0.22);
+            audio.play(SfxKind::UiClick, 0.26);
             return;
-        } else if is_key_pressed(KeyCode::O) {
+        } else if input.is_key_pressed(KeyCode::KeyO) {
             self.settings_return_state = GameState::Menu;
             self.state = GameState::Settings;
             self.ui_anim.trigger_overlay(false);
-            audio.play(&audio.toggle, 0.22);
+            audio.play(SfxKind::UiClick, 0.26);
             return;
-        } else if is_key_pressed(KeyCode::W) {
+        } else if input.is_key_pressed(KeyCode::KeyI) || input.is_key_pressed(KeyCode::F1) {
+            self.help_return_state = GameState::Menu;
+            self.state = GameState::HowToPlay;
+            self.ui_anim.trigger_overlay(false);
+            audio.play(SfxKind::UiClick, 0.26);
+            return;
+        } else if input.is_key_pressed(KeyCode::KeyW) {
             if let Some(rep) = self.pick_default_replay() {
                 self.start_replay(rep, audio);
                 return;
             }
-        } else if is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Enter) || pad.confirm {
+        } else if input.is_key_pressed(KeyCode::Space) || confirm_enter || pad.confirm {
             self.start_new_run(audio);
             return;
         }
@@ -206,6 +309,7 @@ impl Game {
             for (rect, action) in menu_buttons(self, layout) {
                 if rect.contains(mouse) {
                     self.ui_anim.trigger_click();
+                    audio.play(SfxKind::UiClick, 0.28);
                     match action {
                         MenuAction::Mode => {
                             self.game_mode = self.game_mode.next();
@@ -287,14 +391,18 @@ impl Game {
                             self.leaderboard_scroll = 0;
                             self.state = GameState::Leaderboard;
                             self.ui_anim.trigger_overlay(false);
-                            audio.play(&audio.toggle, 0.22);
                             return;
                         }
                         MenuAction::Settings => {
                             self.settings_return_state = GameState::Menu;
                             self.state = GameState::Settings;
                             self.ui_anim.trigger_overlay(false);
-                            audio.play(&audio.toggle, 0.22);
+                            return;
+                        }
+                        MenuAction::HowToPlay => {
+                            self.help_return_state = GameState::Menu;
+                            self.state = GameState::HowToPlay;
+                            self.ui_anim.trigger_overlay(false);
                             return;
                         }
                         MenuAction::Lang => {
@@ -318,7 +426,7 @@ impl Game {
         }
 
         if changed {
-            audio.play(&audio.toggle, 0.22);
+            audio.play(SfxKind::Toggle, 0.22);
             self.persist_settings(audio);
             if rebuild {
                 self.rebuild_menu_preview();
@@ -328,16 +436,19 @@ impl Game {
 
     fn handle_settings_input(
         &mut self,
-        audio: &mut AudioBank,
-        pad: &GamepadFrame,
-        mouse: Vec2,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
         clicked: bool,
         layout: &BoardLayout,
     ) {
-        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Tab) || pad.back {
+        if input.is_key_pressed(KeyCode::Escape)
+            || input.is_key_pressed(KeyCode::Tab)
+            || input.gamepad.back
+        {
             self.state = self.settings_return_state;
             self.ui_anim.trigger_overlay(false);
-            audio.play(&audio.toggle, 0.20);
+            audio.play(SfxKind::Toggle, 0.20);
             return;
         }
 
@@ -348,6 +459,7 @@ impl Game {
         for (rect, action) in settings_buttons(layout) {
             if rect.contains(mouse) {
                 self.ui_anim.trigger_click();
+                audio.play(SfxKind::UiClick, 0.26);
                 match action {
                     SettingsAction::SfxDown => {
                         self.save.settings.sfx_volume =
@@ -411,7 +523,6 @@ impl Game {
                     SettingsAction::Back => {
                         self.state = self.settings_return_state;
                         self.ui_anim.trigger_overlay(false);
-                        audio.play(&audio.toggle, 0.22);
                         return;
                     }
                 }
@@ -419,31 +530,75 @@ impl Game {
             }
         }
         if changed {
-            audio.play(&audio.toggle, 0.22);
             self.persist_settings(audio);
+        }
+    }
+
+    fn handle_help_input(
+        &mut self,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
+        clicked: bool,
+        layout: &BoardLayout,
+    ) {
+        if input.is_key_pressed(KeyCode::Escape)
+            || input.is_key_pressed(KeyCode::Tab)
+            || input.is_key_pressed(KeyCode::F1)
+            || input.is_key_pressed(KeyCode::Space)
+            || input.gamepad.back
+        {
+            self.state = self.help_return_state;
+            self.ui_anim.trigger_overlay(false);
+            audio.play(SfxKind::Toggle, 0.20);
+            return;
+        }
+        if clicked {
+            for (rect, action) in help_buttons(layout) {
+                if rect.contains(mouse) {
+                    self.ui_anim.trigger_click();
+                    audio.play(SfxKind::UiClick, 0.26);
+                    match action {
+                        HowToPlayAction::Back => {
+                            self.state = self.help_return_state;
+                            self.ui_anim.trigger_overlay(false);
+                        }
+                    }
+                    break;
+                }
+            }
         }
     }
 
     fn handle_leaderboard_input(
         &mut self,
-        audio: &mut AudioBank,
-        pad: &GamepadFrame,
-        mouse: Vec2,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
         clicked: bool,
         layout: &BoardLayout,
     ) {
-        if is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::Tab) || pad.back {
+        if input.is_key_pressed(KeyCode::Escape)
+            || input.is_key_pressed(KeyCode::Tab)
+            || input.gamepad.back
+        {
             self.state = GameState::Menu;
             self.ui_anim.trigger_overlay(false);
-            audio.play(&audio.toggle, 0.20);
+            audio.play(SfxKind::Toggle, 0.20);
             return;
         }
         let rows = self.save.sorted_leaderboard();
         let max_scroll = rows.len().saturating_sub(6);
 
-        if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
+        if input.is_key_pressed(KeyCode::ArrowUp)
+            || input.is_key_pressed(KeyCode::KeyW)
+            || input.scroll_lines > 0.2
+        {
             self.leaderboard_scroll = self.leaderboard_scroll.saturating_sub(1);
-        } else if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
+        } else if input.is_key_pressed(KeyCode::ArrowDown)
+            || input.is_key_pressed(KeyCode::KeyS)
+            || input.scroll_lines < -0.2
+        {
             self.leaderboard_scroll = (self.leaderboard_scroll + 1).min(max_scroll);
         }
 
@@ -453,6 +608,7 @@ impl Game {
         for (rect, action) in leaderboard_buttons(self, layout) {
             if rect.contains(mouse) {
                 self.ui_anim.trigger_click();
+                audio.play(SfxKind::UiClick, 0.26);
                 match action {
                     LeaderboardAction::WatchRow(idx) => {
                         if let Some(row) = rows.get(idx)
@@ -472,11 +628,9 @@ impl Game {
                     }
                     LeaderboardAction::ScrollUp => {
                         self.leaderboard_scroll = self.leaderboard_scroll.saturating_sub(1);
-                        audio.play(&audio.toggle, 0.18);
                     }
                     LeaderboardAction::ScrollDown => {
                         self.leaderboard_scroll = (self.leaderboard_scroll + 1).min(max_scroll);
-                        audio.play(&audio.toggle, 0.18);
                     }
                     LeaderboardAction::ImportReplay => {
                         self.try_import_replay(audio);
@@ -485,7 +639,6 @@ impl Game {
                     LeaderboardAction::Back => {
                         self.state = GameState::Menu;
                         self.ui_anim.trigger_overlay(false);
-                        audio.play(&audio.toggle, 0.20);
                         return;
                     }
                 }
@@ -496,42 +649,48 @@ impl Game {
 
     fn handle_playing_input(
         &mut self,
-        audio: &mut AudioBank,
-        pad: &GamepadFrame,
-        mouse: Vec2,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
         clicked: bool,
         layout: &BoardLayout,
     ) {
-        if is_key_pressed(KeyCode::Space)
-            || is_key_pressed(KeyCode::P)
-            || is_key_pressed(KeyCode::Escape)
+        let pad = &input.gamepad;
+
+        if input.is_key_pressed(KeyCode::Space)
+            || input.is_key_pressed(KeyCode::KeyP)
+            || input.is_key_pressed(KeyCode::Escape)
             || pad.pause
         {
             self.state = GameState::Paused;
+            self.countdown_timer = 0.0;
             self.ui_anim.trigger_overlay(false);
             self.clear_boosts_for_interrupt(true);
+            audio.play(SfxKind::UiClick, 0.22);
             return;
         }
-        if is_key_pressed(KeyCode::R) || pad.restart {
+        if input.is_key_pressed(KeyCode::KeyR) || pad.restart {
             self.start_new_run(audio);
             return;
         }
 
-        // Режим AI vs AI Spectator / Benchmark: переключение скорости 1x / 4x / 8x / 16x
+        // Режим AI vs AI Spectator / Benchmark: скорость 1x / 4x / 8x / 16x
         if self.game_mode.is_ai_spectator() {
-            if is_key_pressed(KeyCode::S)
+            if input.is_key_pressed(KeyCode::KeyS)
                 || (clicked && spectator_speed_rect(layout).contains(mouse))
             {
                 self.cycle_spectator_speed();
-                audio.play(&audio.toggle, 0.20);
+                audio.play(SfxKind::UiClick, 0.24);
             }
             return;
         }
 
         let p1_boost = if self.game_mode == GameMode::Local2P {
-            is_key_down(KeyCode::LeftShift) || pad.p1_boost
+            input.is_key_down(KeyCode::ShiftLeft) || pad.p1_boost
         } else {
-            is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) || pad.p1_boost
+            input.is_key_down(KeyCode::ShiftLeft)
+                || input.is_key_down(KeyCode::ShiftRight)
+                || pad.p1_boost
         };
         if p1_boost != self.prev_p1_boost {
             self.prev_p1_boost = p1_boost;
@@ -546,29 +705,30 @@ impl Game {
                 p1_dirs.push(d);
             }
             if self.game_mode == GameMode::Local2P {
-                if is_key_pressed(KeyCode::W) {
+                if input.is_key_pressed(KeyCode::KeyW) {
                     p1_dirs.push(Direction::Up);
                 }
-                if is_key_pressed(KeyCode::S) {
+                if input.is_key_pressed(KeyCode::KeyS) {
                     p1_dirs.push(Direction::Down);
                 }
-                if is_key_pressed(KeyCode::A) {
+                if input.is_key_pressed(KeyCode::KeyA) {
                     p1_dirs.push(Direction::Left);
                 }
-                if is_key_pressed(KeyCode::D) {
+                if input.is_key_pressed(KeyCode::KeyD) {
                     p1_dirs.push(Direction::Right);
                 }
             } else {
-                if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
+                if input.is_key_pressed(KeyCode::ArrowUp) || input.is_key_pressed(KeyCode::KeyW) {
                     p1_dirs.push(Direction::Up);
                 }
-                if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
+                if input.is_key_pressed(KeyCode::ArrowDown) || input.is_key_pressed(KeyCode::KeyS) {
                     p1_dirs.push(Direction::Down);
                 }
-                if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A) {
+                if input.is_key_pressed(KeyCode::ArrowLeft) || input.is_key_pressed(KeyCode::KeyA) {
                     p1_dirs.push(Direction::Left);
                 }
-                if is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D) {
+                if input.is_key_pressed(KeyCode::ArrowRight) || input.is_key_pressed(KeyCode::KeyD)
+                {
                     p1_dirs.push(Direction::Right);
                 }
             }
@@ -579,7 +739,7 @@ impl Game {
         }
 
         if self.game_mode == GameMode::Local2P {
-            let p2_boost = is_key_down(KeyCode::RightShift);
+            let p2_boost = input.is_key_down(KeyCode::ShiftRight);
             if p2_boost != self.prev_p2_boost {
                 self.prev_p2_boost = p2_boost;
                 self.recorder
@@ -590,16 +750,16 @@ impl Game {
             }
 
             let mut p2_dirs: Vec<Direction> = Vec::with_capacity(2);
-            if is_key_pressed(KeyCode::Up) {
+            if input.is_key_pressed(KeyCode::ArrowUp) {
                 p2_dirs.push(Direction::Up);
             }
-            if is_key_pressed(KeyCode::Down) {
+            if input.is_key_pressed(KeyCode::ArrowDown) {
                 p2_dirs.push(Direction::Down);
             }
-            if is_key_pressed(KeyCode::Left) {
+            if input.is_key_pressed(KeyCode::ArrowLeft) {
                 p2_dirs.push(Direction::Left);
             }
-            if is_key_pressed(KeyCode::Right) {
+            if input.is_key_pressed(KeyCode::ArrowRight) {
                 p2_dirs.push(Direction::Right);
             }
             for d in p2_dirs {
@@ -610,33 +770,35 @@ impl Game {
 
     fn handle_perk_input(
         &mut self,
-        audio: &mut AudioBank,
-        pad: &GamepadFrame,
-        mouse: Vec2,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
         clicked: bool,
         layout: &BoardLayout,
     ) {
+        let pad = &input.gamepad;
+        let confirm_enter = input.is_key_pressed(KeyCode::Enter) && !input.is_alt_down();
         let mut picked: Option<usize> = None;
 
-        if is_key_pressed(KeyCode::Key1) {
+        if input.is_key_pressed(KeyCode::Digit1) {
             picked = Some(0);
-        } else if is_key_pressed(KeyCode::Key2) {
+        } else if input.is_key_pressed(KeyCode::Digit2) {
             picked = Some(1);
-        } else if is_key_pressed(KeyCode::Key3) {
+        } else if input.is_key_pressed(KeyCode::Digit3) {
             picked = Some(2);
-        } else if is_key_pressed(KeyCode::Left)
-            || is_key_pressed(KeyCode::A)
+        } else if input.is_key_pressed(KeyCode::ArrowLeft)
+            || input.is_key_pressed(KeyCode::KeyA)
             || pad.p1_dir == Some(Direction::Left)
         {
             self.roguelite.selected_offer = (self.roguelite.selected_offer + 2) % 3;
-            audio.play(&audio.toggle, 0.18);
-        } else if is_key_pressed(KeyCode::Right)
-            || is_key_pressed(KeyCode::D)
+            audio.play(SfxKind::UiHover, 0.22);
+        } else if input.is_key_pressed(KeyCode::ArrowRight)
+            || input.is_key_pressed(KeyCode::KeyD)
             || pad.p1_dir == Some(Direction::Right)
         {
             self.roguelite.selected_offer = (self.roguelite.selected_offer + 1) % 3;
-            audio.play(&audio.toggle, 0.18);
-        } else if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) || pad.confirm {
+            audio.play(SfxKind::UiHover, 0.22);
+        } else if confirm_enter || input.is_key_pressed(KeyCode::Space) || pad.confirm {
             picked = Some(self.roguelite.selected_offer);
         }
 
@@ -660,35 +822,50 @@ impl Game {
 
     fn handle_paused_input(
         &mut self,
-        audio: &mut AudioBank,
-        pad: &GamepadFrame,
-        mouse: Vec2,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
         clicked: bool,
         layout: &BoardLayout,
     ) {
-        if is_key_pressed(KeyCode::Space)
-            || is_key_pressed(KeyCode::P)
-            || is_key_pressed(KeyCode::Escape)
+        let pad = &input.gamepad;
+        if input.is_key_pressed(KeyCode::Space)
+            || input.is_key_pressed(KeyCode::KeyP)
+            || input.is_key_pressed(KeyCode::Escape)
             || pad.pause
             || pad.confirm
         {
             self.state = GameState::Playing;
-        } else if is_key_pressed(KeyCode::R) || pad.restart {
+            self.trigger_countdown(audio);
+        } else if input.is_key_pressed(KeyCode::KeyR) || pad.restart {
             self.start_new_run(audio);
-        } else if is_key_pressed(KeyCode::Tab) || pad.back {
+        } else if input.is_key_pressed(KeyCode::F1) || input.is_key_pressed(KeyCode::KeyI) {
+            self.help_return_state = GameState::Paused;
+            self.state = GameState::HowToPlay;
+            self.ui_anim.trigger_overlay(false);
+            audio.play(SfxKind::UiClick, 0.24);
+        } else if input.is_key_pressed(KeyCode::Tab) || pad.back {
             self.rebuild_menu_preview();
         } else if clicked {
             for (rect, action) in pause_buttons(layout) {
                 if rect.contains(mouse) {
                     self.ui_anim.trigger_click();
+                    audio.play(SfxKind::UiClick, 0.26);
                     match action {
-                        PauseAction::Resume => self.state = GameState::Playing,
+                        PauseAction::Resume => {
+                            self.state = GameState::Playing;
+                            self.trigger_countdown(audio);
+                        }
                         PauseAction::Restart => self.start_new_run(audio),
                         PauseAction::Settings => {
                             self.settings_return_state = GameState::Paused;
                             self.state = GameState::Settings;
                             self.ui_anim.trigger_overlay(false);
-                            audio.play(&audio.toggle, 0.22);
+                        }
+                        PauseAction::HowToPlay => {
+                            self.help_return_state = GameState::Paused;
+                            self.state = GameState::HowToPlay;
+                            self.ui_anim.trigger_overlay(false);
                         }
                         PauseAction::Menu => self.rebuild_menu_preview(),
                     }
@@ -700,17 +877,21 @@ impl Game {
 
     fn handle_replay_input(
         &mut self,
-        audio: &mut AudioBank,
-        pad: &GamepadFrame,
-        mouse: Vec2,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
         clicked: bool,
         layout: &BoardLayout,
     ) {
+        let pad = &input.gamepad;
         let mut seek_to: Option<u64> = None;
         let mut restart_and_play = false;
         let mut exit_menu = false;
 
-        if is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::P) || pad.confirm {
+        if input.is_key_pressed(KeyCode::Space)
+            || input.is_key_pressed(KeyCode::KeyP)
+            || pad.confirm
+        {
             if let Some(rp) = &mut self.replay_player {
                 if rp.finished {
                     restart_and_play = true;
@@ -718,19 +899,22 @@ impl Game {
                     rp.paused = !rp.paused;
                 }
             }
-        } else if is_key_pressed(KeyCode::S) {
+        } else if input.is_key_pressed(KeyCode::KeyS) {
             if let Some(rp) = &mut self.replay_player {
                 rp.cycle_speed();
             }
-        } else if is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A) {
+        } else if input.is_key_pressed(KeyCode::ArrowLeft) || input.is_key_pressed(KeyCode::KeyA) {
             seek_to = Some(self.sim_tick.saturating_sub(180));
-        } else if is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D) {
+        } else if input.is_key_pressed(KeyCode::ArrowRight) || input.is_key_pressed(KeyCode::KeyD) {
             seek_to = Some(self.sim_tick.saturating_add(180));
-        } else if is_key_pressed(KeyCode::E) {
+        } else if input.is_key_pressed(KeyCode::KeyE) {
             self.try_export_replay(audio);
-        } else if is_key_pressed(KeyCode::R) {
+        } else if input.is_key_pressed(KeyCode::KeyR) {
             restart_and_play = true;
-        } else if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Escape) || pad.back {
+        } else if input.is_key_pressed(KeyCode::Tab)
+            || input.is_key_pressed(KeyCode::Escape)
+            || pad.back
+        {
             exit_menu = true;
         }
 
@@ -745,6 +929,7 @@ impl Game {
                 for (rect, action) in btns {
                     if rect.contains(mouse) {
                         self.ui_anim.trigger_click();
+                        audio.play(SfxKind::UiClick, 0.24);
                         match action {
                             ReplayAction::PlayPause => {
                                 if let Some(rp) = &mut self.replay_player {
@@ -795,31 +980,38 @@ impl Game {
 
     fn handle_gameover_input(
         &mut self,
-        audio: &mut AudioBank,
-        pad: &GamepadFrame,
-        mouse: Vec2,
+        input: &InputState,
+        audio: &mut AudioEngine,
+        mouse: glam::Vec2,
         clicked: bool,
         layout: &BoardLayout,
     ) {
-        if is_key_pressed(KeyCode::Space)
-            || is_key_pressed(KeyCode::Enter)
-            || is_key_pressed(KeyCode::R)
+        let pad = &input.gamepad;
+        let confirm_enter = input.is_key_pressed(KeyCode::Enter) && !input.is_alt_down();
+
+        if input.is_key_pressed(KeyCode::Space)
+            || confirm_enter
+            || input.is_key_pressed(KeyCode::KeyR)
             || pad.confirm
             || pad.restart
         {
             self.start_new_run(audio);
-        } else if is_key_pressed(KeyCode::W) {
+        } else if input.is_key_pressed(KeyCode::KeyW) {
             if let Some(rep) = self.last_replay.clone() {
                 self.start_replay(rep, audio);
             }
-        } else if is_key_pressed(KeyCode::E) {
+        } else if input.is_key_pressed(KeyCode::KeyE) {
             self.try_export_replay(audio);
-        } else if is_key_pressed(KeyCode::Tab) || is_key_pressed(KeyCode::Escape) || pad.back {
+        } else if input.is_key_pressed(KeyCode::Tab)
+            || input.is_key_pressed(KeyCode::Escape)
+            || pad.back
+        {
             self.rebuild_menu_preview();
         } else if clicked {
             for (rect, action) in gameover_buttons(self, layout) {
                 if rect.contains(mouse) {
                     self.ui_anim.trigger_click();
+                    audio.play(SfxKind::UiClick, 0.26);
                     match action {
                         GameOverAction::Retry => self.start_new_run(audio),
                         GameOverAction::WatchReplay => {
@@ -852,7 +1044,7 @@ impl Game {
         })
     }
 
-    fn try_export_replay(&mut self, audio: &AudioBank) {
+    fn try_export_replay(&mut self, audio: &mut AudioEngine) {
         let lang = self.lang();
         let rep = self
             .replay_player
@@ -865,20 +1057,20 @@ impl Game {
         };
         if SaveData::export_replay_json(&data) {
             self.ui_anim.show_toast(t(lang, "exported_ok").to_owned());
-            audio.play(&audio.perk, 0.30);
+            audio.play(SfxKind::Perk, 0.30);
         } else {
             self.ui_anim.show_toast(t(lang, "export_fail").to_owned());
         }
     }
 
-    fn try_import_replay(&mut self, audio: &mut AudioBank) {
+    fn try_import_replay(&mut self, audio: &mut AudioEngine) {
         let lang = self.lang();
         if let Some(rep) = SaveData::import_replay_json() {
             self.ui_anim.show_toast(t(lang, "imported_ok").to_owned());
             self.start_replay(rep, audio);
         } else {
             self.ui_anim.show_toast(t(lang, "import_fail").to_owned());
-            audio.play(&audio.toggle, 0.20);
+            audio.play(SfxKind::Toggle, 0.20);
         }
     }
 }

@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, VecDeque};
 
+use web_time::Instant;
+
 use crate::map::{GameMap, LaserState};
 use crate::rng::DetRng;
 use crate::roguelite::synergy_hint_for_perk;
@@ -197,9 +199,9 @@ impl Autopilot {
     }
 
     pub fn choose_direction(&mut self, q: &AiQuery<'_>) -> Option<Direction> {
-        let t0 = macroquad::miniquad::date::now();
+        let t0 = Instant::now();
 
-        // Если игрок включил автопилот посреди ручного забега, пробуем развернуть цикл под текущее тело
+        // Если автопилот включили посреди ручного забега, пробуем развернуть цикл под текущее тело
         if q.strategy == AiStrategy::Hamiltonian
             && q.other_snake.is_none()
             && !q.map.has_features()
@@ -209,8 +211,7 @@ impl Autopilot {
         }
 
         let chosen = self.choose_direction_inner(q);
-        let elapsed_us = ((macroquad::miniquad::date::now() - t0).max(0.0) * 1_000_000.0) as u64;
-        self.telemetry.last_calc_us = elapsed_us;
+        self.telemetry.last_calc_us = t0.elapsed().as_micros() as u64;
         chosen
     }
 
@@ -249,8 +250,8 @@ impl Autopilot {
 
         match q.strategy {
             AiStrategy::Hamiltonian => {
-                // Не выходим из гамильтонова режима во время Phase:
-                // цикл целиком внутри поля и сохраняет порядок тела при любых бафах.
+                // Не сбрасываемся из гамильтонова режима во время Phase:
+                // цикл целиком лежит внутри поля и сохраняет порядок тела при любых бафах.
                 if no_events
                     && q.other_snake.is_none()
                     && !q.map.has_features()
@@ -461,7 +462,7 @@ impl Autopilot {
         }
 
         // 2. Умное выживание (stalling): сохраняем связность пространства, прижимаемся к стенам
-        //    и идём по самому длинному безопасному пути к хвосту, не создавая 1x1-карманов.
+        //    и идём по самому длинному безопасному пути к хвосту, избегая 1×1-дырок.
         let fallback_target = targets.first().copied().unwrap_or(head);
         let mut best_dir: Option<Direction> = None;
         let mut best_rank: (u8, u8, u8, u8, i32, i32, i32) =
@@ -721,7 +722,6 @@ fn is_laser_lethal_at(
         return true;
     }
     if avoid_upcoming {
-        // Не заводим корпус на луч, который вот-вот вспыхнет под телом змейки
         let lookahead = (q.tick_duration * 3.0).max(0.35);
         match barrier.evaluate(t_now + lookahead) {
             LaserState::Active => return true,
@@ -732,8 +732,8 @@ fn is_laser_lethal_at(
     false
 }
 
-/// Для каждой клетки вычисляет минимальный номер шага `g`, начиная с которого клетка гарантированно свободна.
-/// `0` = свободна сразу; `u16::MAX` = непроходимая стена/соперник; `1..=len` = освободится с уходом хвоста.
+/// Для каждой клетки вычисляет минимальный номер шага `g`, с которого клетка гарантированно свободна.
+/// `0` = свободна сразу; `u16::MAX` = стена/соперник; `1..=len` = освободится с уходом хвоста.
 fn build_vacate_mask(q: &AiQuery<'_>, allow_phase_walls: bool) -> [u16; TOTAL_CELLS] {
     let mut vacate = [0u16; TOTAL_CELLS];
 
@@ -1125,7 +1125,6 @@ fn dead_end_pocket_penalty(
             *slot = true;
         }
     }
-    // Хвост освободится на следующем тике
     for seg in sim.iter().take(sim.len().saturating_sub(1)) {
         occ[seg.to_index()] = true;
     }
@@ -1472,7 +1471,6 @@ mod tests {
             let mut phase_timer = 0.0f32;
 
             while body.len() < TOTAL_CELLS && steps < 60_000 {
-                // Имитируем периодический подбор бафа Phase, чтобы проверить устойчивость цикла
                 if steps % 500 == 250 {
                     phase_timer = 4.0;
                 }
@@ -1530,6 +1528,92 @@ mod tests {
                 TOTAL_CELLS,
                 "Failed to fill 100% of Open Grid for seed {seed}"
             );
+        }
+    }
+
+    #[test]
+    fn astar_tail_safe_survives_warp_arena_with_lasers() {
+        let mut rng = DetRng::from_seed(7777);
+        let wall_mode = WallMode::Solid;
+        let mut map = GameMap::generate(
+            MapMode::WarpArena,
+            wall_mode,
+            GameMode::Solo,
+            true,
+            &mut rng,
+        );
+        let head = player_spawn_head(GameMode::Solo, MapMode::WarpArena);
+        let mut body = VecDeque::from([
+            head,
+            Point::new(head.x - 1, head.y),
+            Point::new(head.x - 2, head.y),
+            Point::new(head.x - 3, head.y),
+        ]);
+        let mut dir = Direction::Right;
+        let mut ap = Autopilot::new(&mut rng, Some(&body));
+
+        let mut food = Point::new(10, 10);
+        if map.is_solid(food) || map.is_portal(food) || map.is_laser_cell(food) {
+            for i in 0..TOTAL_CELLS {
+                let p = Point::from_index(i);
+                if !map.is_solid(p)
+                    && !map.is_portal(p)
+                    && !map.is_laser_cell(p)
+                    && !body.contains(&p)
+                {
+                    food = p;
+                    break;
+                }
+            }
+        }
+
+        let dt = 0.10f32;
+        let mut last_portal = None;
+        for step in 0..160 {
+            let elapsed = step as f32 * dt;
+            map.update_lasers(elapsed);
+            let q = AiQuery {
+                snake: &body,
+                current_dir: dir,
+                other_snake: None,
+                other_dir: None,
+                other_phase_timer: 0.0,
+                map: &map,
+                event_lethal: None,
+                event_warning: None,
+                food: Some(food),
+                bonus: None,
+                powerup: None,
+                wall_mode,
+                phase_timer: 0.0,
+                tick_duration: dt,
+                elapsed,
+                strategy: AiStrategy::AStarTailSafe,
+                last_portal_id: last_portal,
+            };
+            let next_dir = ap.choose_direction(&q).expect("A* should find safe move");
+            dir = next_dir;
+            let (next_head, used_portal) = map.step(body[0], dir, wall_mode).expect("valid step");
+            assert!(!map.is_solid(next_head), "hit solid at step {step}");
+            let ate = next_head == food;
+            assert!(!collides_with_self(&body, next_head, ate));
+            last_portal = used_portal;
+            body.push_front(next_head);
+            if !ate {
+                body.pop_back();
+            } else {
+                for i in 0..TOTAL_CELLS {
+                    let p = Point::from_index((i + step * 17) % TOTAL_CELLS);
+                    if !map.is_solid(p)
+                        && !map.is_portal(p)
+                        && !map.is_laser_cell(p)
+                        && !body.contains(&p)
+                    {
+                        food = p;
+                        break;
+                    }
+                }
+            }
         }
     }
 }

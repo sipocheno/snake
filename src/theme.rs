@@ -1,6 +1,4 @@
-use macroquad::prelude::*;
-
-use crate::types::{ThemeId, lerp_color};
+use crate::types::{Color, ThemeId, lerp_color};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ThemePalette {
@@ -56,37 +54,37 @@ impl ThemePalette {
     pub fn from_id(id: ThemeId) -> Self {
         match id {
             ThemeId::CyberNeon => Self {
-                bg: Color::from_rgba(12, 16, 24, 255),
-                tile_a: Color::from_rgba(17, 23, 35, 255),
-                tile_b: Color::from_rgba(22, 29, 43, 255),
-                ambient_light: Color::from_rgba(58, 74, 108, 255),
+                bg: Color::from_rgba(10, 14, 22, 255),
+                tile_a: Color::from_rgba(15, 21, 33, 255),
+                tile_b: Color::from_rgba(20, 27, 42, 255),
+                ambient_light: Color::from_rgba(62, 80, 118, 255),
 
                 grid_line: Color::from_rgba(56, 189, 248, 56),
-                grid_hot: Color::from_rgba(125, 211, 252, 235),
+                grid_hot: Color::from_rgba(125, 211, 252, 240),
 
-                obstacle_fill: Color::from_rgba(30, 40, 60, 255),
-                obstacle_edge: Color::from_rgba(99, 125, 175, 230),
-                obstacle_inner: Color::from_rgba(56, 189, 248, 72),
+                obstacle_fill: Color::from_rgba(26, 36, 56, 255),
+                obstacle_edge: Color::from_rgba(110, 142, 200, 240),
+                obstacle_inner: Color::from_rgba(56, 189, 248, 86),
 
                 player_head: Color::from_rgba(52, 211, 153, 255),
                 player_tail: Color::from_rgba(13, 148, 136, 255),
-                player_glow: Color::from_rgba(16, 185, 129, 34),
+                player_glow: Color::from_rgba(16, 185, 129, 44),
 
                 p2_head: Color::from_rgba(56, 189, 248, 255),
                 p2_tail: Color::from_rgba(99, 102, 241, 255),
-                p2_glow: Color::from_rgba(56, 189, 248, 38),
+                p2_glow: Color::from_rgba(56, 189, 248, 48),
 
                 boost_head: Color::from_rgba(56, 189, 248, 255),
                 boost_tail: Color::from_rgba(14, 116, 144, 255),
-                boost_glow: Color::from_rgba(56, 189, 248, 44),
+                boost_glow: Color::from_rgba(56, 189, 248, 52),
 
                 ai_head: Color::from_rgba(192, 132, 252, 255),
                 ai_tail: Color::from_rgba(56, 189, 248, 255),
-                ai_glow: Color::from_rgba(167, 139, 250, 42),
+                ai_glow: Color::from_rgba(167, 139, 250, 48),
 
                 rival_head: Color::from_rgba(251, 146, 60, 255),
                 rival_tail: Color::from_rgba(225, 29, 72, 255),
-                rival_glow: Color::from_rgba(251, 146, 60, 38),
+                rival_glow: Color::from_rgba(251, 146, 60, 46),
 
                 apple: Color::from_rgba(244, 63, 94, 255),
                 apple_leaf: Color::from_rgba(74, 222, 128, 255),
@@ -94,47 +92,47 @@ impl ThemePalette {
                 bonus_core: Color::from_rgba(255, 251, 235, 245),
                 laser: Color::from_rgba(255, 45, 85, 255),
 
-                frame_portal_a: Color::from_rgba(45, 212, 191, 230),
-                frame_portal_b: Color::from_rgba(56, 189, 248, 230),
-                frame_solid: Color::from_rgba(244, 63, 94, 225),
+                frame_portal_a: Color::from_rgba(45, 212, 191, 235),
+                frame_portal_b: Color::from_rgba(56, 189, 248, 235),
+                frame_solid: Color::from_rgba(244, 63, 94, 230),
                 combo_accent: Color::from_rgba(251, 191, 36, 255),
 
                 hud_main: Color::from_rgba(241, 245, 249, 255),
                 hud_muted: Color::from_rgba(148, 163, 184, 255),
-                overlay_bg: Color::from_rgba(10, 14, 22, 212),
+                overlay_bg: Color::from_rgba(8, 12, 20, 208),
             },
             ThemeId::Synthwave => Self {
-                bg: Color::from_rgba(17, 10, 30, 255),
-                tile_a: Color::from_rgba(24, 14, 42, 255),
-                tile_b: Color::from_rgba(31, 18, 54, 255),
-                ambient_light: Color::from_rgba(92, 48, 130, 255),
+                bg: Color::from_rgba(15, 8, 28, 255),
+                tile_a: Color::from_rgba(22, 12, 40, 255),
+                tile_b: Color::from_rgba(30, 16, 52, 255),
+                ambient_light: Color::from_rgba(98, 52, 138, 255),
 
                 grid_line: Color::from_rgba(232, 121, 249, 64),
                 grid_hot: Color::from_rgba(34, 211, 238, 240),
 
-                obstacle_fill: Color::from_rgba(44, 22, 74, 255),
-                obstacle_edge: Color::from_rgba(244, 114, 182, 230),
-                obstacle_inner: Color::from_rgba(34, 211, 238, 80),
+                obstacle_fill: Color::from_rgba(42, 20, 72, 255),
+                obstacle_edge: Color::from_rgba(244, 114, 182, 235),
+                obstacle_inner: Color::from_rgba(34, 211, 238, 90),
 
                 player_head: Color::from_rgba(34, 211, 238, 255),
                 player_tail: Color::from_rgba(217, 70, 239, 255),
-                player_glow: Color::from_rgba(217, 70, 239, 40),
+                player_glow: Color::from_rgba(217, 70, 239, 48),
 
                 p2_head: Color::from_rgba(253, 224, 71, 255),
                 p2_tail: Color::from_rgba(249, 115, 22, 255),
-                p2_glow: Color::from_rgba(253, 224, 71, 42),
+                p2_glow: Color::from_rgba(253, 224, 71, 48),
 
                 boost_head: Color::from_rgba(253, 224, 71, 255),
                 boost_tail: Color::from_rgba(244, 114, 182, 255),
-                boost_glow: Color::from_rgba(253, 224, 71, 44),
+                boost_glow: Color::from_rgba(253, 224, 71, 52),
 
                 ai_head: Color::from_rgba(244, 114, 182, 255),
                 ai_tail: Color::from_rgba(129, 140, 248, 255),
-                ai_glow: Color::from_rgba(244, 114, 182, 42),
+                ai_glow: Color::from_rgba(244, 114, 182, 48),
 
                 rival_head: Color::from_rgba(253, 186, 116, 255),
                 rival_tail: Color::from_rgba(244, 63, 94, 255),
-                rival_glow: Color::from_rgba(251, 113, 133, 42),
+                rival_glow: Color::from_rgba(251, 113, 133, 48),
 
                 apple: Color::from_rgba(255, 86, 146, 255),
                 apple_leaf: Color::from_rgba(34, 211, 238, 255),
@@ -142,47 +140,47 @@ impl ThemePalette {
                 bonus_core: Color::from_rgba(255, 250, 230, 245),
                 laser: Color::from_rgba(255, 62, 165, 255),
 
-                frame_portal_a: Color::from_rgba(244, 114, 182, 235),
-                frame_portal_b: Color::from_rgba(34, 211, 238, 235),
-                frame_solid: Color::from_rgba(251, 113, 133, 230),
+                frame_portal_a: Color::from_rgba(244, 114, 182, 238),
+                frame_portal_b: Color::from_rgba(34, 211, 238, 238),
+                frame_solid: Color::from_rgba(251, 113, 133, 235),
                 combo_accent: Color::from_rgba(253, 224, 71, 255),
 
                 hud_main: Color::from_rgba(252, 231, 243, 255),
                 hud_muted: Color::from_rgba(196, 152, 218, 255),
-                overlay_bg: Color::from_rgba(15, 8, 28, 216),
+                overlay_bg: Color::from_rgba(13, 6, 26, 212),
             },
             ThemeId::Matrix => Self {
-                bg: Color::from_rgba(5, 13, 8, 255),
-                tile_a: Color::from_rgba(8, 20, 12, 255),
-                tile_b: Color::from_rgba(11, 26, 16, 255),
-                ambient_light: Color::from_rgba(24, 88, 44, 255),
+                bg: Color::from_rgba(4, 11, 7, 255),
+                tile_a: Color::from_rgba(7, 18, 11, 255),
+                tile_b: Color::from_rgba(10, 24, 15, 255),
+                ambient_light: Color::from_rgba(26, 94, 48, 255),
 
-                grid_line: Color::from_rgba(34, 197, 94, 62),
+                grid_line: Color::from_rgba(34, 197, 94, 64),
                 grid_hot: Color::from_rgba(187, 247, 208, 240),
 
-                obstacle_fill: Color::from_rgba(14, 38, 22, 255),
-                obstacle_edge: Color::from_rgba(74, 222, 128, 225),
-                obstacle_inner: Color::from_rgba(34, 197, 94, 82),
+                obstacle_fill: Color::from_rgba(13, 36, 20, 255),
+                obstacle_edge: Color::from_rgba(74, 222, 128, 232),
+                obstacle_inner: Color::from_rgba(34, 197, 94, 88),
 
                 player_head: Color::from_rgba(134, 239, 172, 255),
                 player_tail: Color::from_rgba(21, 128, 61, 255),
-                player_glow: Color::from_rgba(34, 197, 94, 42),
+                player_glow: Color::from_rgba(34, 197, 94, 48),
 
                 p2_head: Color::from_rgba(56, 189, 248, 255),
                 p2_tail: Color::from_rgba(14, 116, 144, 255),
-                p2_glow: Color::from_rgba(56, 189, 248, 42),
+                p2_glow: Color::from_rgba(56, 189, 248, 48),
 
                 boost_head: Color::from_rgba(220, 252, 231, 255),
                 boost_tail: Color::from_rgba(34, 197, 94, 255),
-                boost_glow: Color::from_rgba(134, 239, 172, 48),
+                boost_glow: Color::from_rgba(134, 239, 172, 54),
 
                 ai_head: Color::from_rgba(163, 230, 53, 255),
                 ai_tail: Color::from_rgba(22, 163, 74, 255),
-                ai_glow: Color::from_rgba(163, 230, 53, 42),
+                ai_glow: Color::from_rgba(163, 230, 53, 48),
 
                 rival_head: Color::from_rgba(250, 204, 21, 255),
                 rival_tail: Color::from_rgba(101, 163, 13, 255),
-                rival_glow: Color::from_rgba(250, 204, 21, 40),
+                rival_glow: Color::from_rgba(250, 204, 21, 46),
 
                 apple: Color::from_rgba(220, 252, 231, 255),
                 apple_leaf: Color::from_rgba(74, 222, 128, 255),
@@ -190,47 +188,47 @@ impl ThemePalette {
                 bonus_core: Color::from_rgba(247, 254, 231, 245),
                 laser: Color::from_rgba(239, 68, 68, 255),
 
-                frame_portal_a: Color::from_rgba(74, 222, 128, 230),
-                frame_portal_b: Color::from_rgba(16, 185, 129, 230),
-                frame_solid: Color::from_rgba(239, 68, 68, 225),
+                frame_portal_a: Color::from_rgba(74, 222, 128, 235),
+                frame_portal_b: Color::from_rgba(16, 185, 129, 235),
+                frame_solid: Color::from_rgba(239, 68, 68, 230),
                 combo_accent: Color::from_rgba(190, 242, 100, 255),
 
                 hud_main: Color::from_rgba(220, 252, 231, 255),
                 hud_muted: Color::from_rgba(110, 180, 130, 255),
-                overlay_bg: Color::from_rgba(4, 11, 6, 218),
+                overlay_bg: Color::from_rgba(3, 10, 5, 214),
             },
             ThemeId::Gruvbox => Self {
-                bg: Color::from_rgba(29, 32, 33, 255),
-                tile_a: Color::from_rgba(38, 40, 39, 255),
-                tile_b: Color::from_rgba(45, 47, 45, 255),
-                ambient_light: Color::from_rgba(115, 102, 86, 255),
+                bg: Color::from_rgba(27, 30, 31, 255),
+                tile_a: Color::from_rgba(36, 38, 37, 255),
+                tile_b: Color::from_rgba(43, 45, 43, 255),
+                ambient_light: Color::from_rgba(120, 106, 88, 255),
 
-                grid_line: Color::from_rgba(215, 153, 33, 54),
-                grid_hot: Color::from_rgba(250, 189, 47, 230),
+                grid_line: Color::from_rgba(215, 153, 33, 56),
+                grid_hot: Color::from_rgba(250, 189, 47, 235),
 
-                obstacle_fill: Color::from_rgba(60, 56, 54, 255),
-                obstacle_edge: Color::from_rgba(168, 153, 132, 225),
-                obstacle_inner: Color::from_rgba(215, 153, 33, 74),
+                obstacle_fill: Color::from_rgba(58, 54, 52, 255),
+                obstacle_edge: Color::from_rgba(176, 160, 138, 230),
+                obstacle_inner: Color::from_rgba(215, 153, 33, 82),
 
                 player_head: Color::from_rgba(184, 187, 38, 255),
                 player_tail: Color::from_rgba(104, 157, 106, 255),
-                player_glow: Color::from_rgba(142, 192, 124, 34),
+                player_glow: Color::from_rgba(142, 192, 124, 42),
 
                 p2_head: Color::from_rgba(131, 165, 152, 255),
                 p2_tail: Color::from_rgba(69, 133, 136, 255),
-                p2_glow: Color::from_rgba(131, 165, 152, 42),
+                p2_glow: Color::from_rgba(131, 165, 152, 48),
 
                 boost_head: Color::from_rgba(131, 165, 152, 255),
                 boost_tail: Color::from_rgba(69, 133, 136, 255),
-                boost_glow: Color::from_rgba(131, 165, 152, 42),
+                boost_glow: Color::from_rgba(131, 165, 152, 48),
 
                 ai_head: Color::from_rgba(211, 134, 155, 255),
                 ai_tail: Color::from_rgba(177, 98, 134, 255),
-                ai_glow: Color::from_rgba(211, 134, 155, 40),
+                ai_glow: Color::from_rgba(211, 134, 155, 46),
 
                 rival_head: Color::from_rgba(254, 128, 25, 255),
                 rival_tail: Color::from_rgba(204, 36, 29, 255),
-                rival_glow: Color::from_rgba(254, 128, 25, 40),
+                rival_glow: Color::from_rgba(254, 128, 25, 46),
 
                 apple: Color::from_rgba(251, 73, 52, 255),
                 apple_leaf: Color::from_rgba(184, 187, 38, 255),
@@ -238,47 +236,47 @@ impl ThemePalette {
                 bonus_core: Color::from_rgba(251, 241, 199, 245),
                 laser: Color::from_rgba(251, 73, 52, 255),
 
-                frame_portal_a: Color::from_rgba(142, 192, 124, 230),
-                frame_portal_b: Color::from_rgba(131, 165, 152, 230),
-                frame_solid: Color::from_rgba(251, 73, 52, 230),
+                frame_portal_a: Color::from_rgba(142, 192, 124, 235),
+                frame_portal_b: Color::from_rgba(131, 165, 152, 235),
+                frame_solid: Color::from_rgba(251, 73, 52, 235),
                 combo_accent: Color::from_rgba(250, 189, 47, 255),
 
                 hud_main: Color::from_rgba(235, 219, 178, 255),
                 hud_muted: Color::from_rgba(168, 153, 132, 255),
-                overlay_bg: Color::from_rgba(24, 26, 27, 218),
+                overlay_bg: Color::from_rgba(22, 24, 25, 214),
             },
             ThemeId::GameBoy => Self {
-                bg: Color::from_rgba(12, 34, 14, 255),
-                tile_a: Color::from_rgba(18, 48, 20, 255),
-                tile_b: Color::from_rgba(24, 58, 26, 255),
-                ambient_light: Color::from_rgba(88, 124, 48, 255),
+                bg: Color::from_rgba(11, 32, 13, 255),
+                tile_a: Color::from_rgba(17, 46, 19, 255),
+                tile_b: Color::from_rgba(23, 56, 25, 255),
+                ambient_light: Color::from_rgba(92, 128, 50, 255),
 
-                grid_line: Color::from_rgba(139, 172, 15, 62),
-                grid_hot: Color::from_rgba(188, 214, 62, 235),
+                grid_line: Color::from_rgba(139, 172, 15, 64),
+                grid_hot: Color::from_rgba(188, 214, 62, 238),
 
-                obstacle_fill: Color::from_rgba(38, 78, 36, 255),
-                obstacle_edge: Color::from_rgba(139, 172, 15, 235),
-                obstacle_inner: Color::from_rgba(155, 188, 15, 84),
+                obstacle_fill: Color::from_rgba(36, 76, 34, 255),
+                obstacle_edge: Color::from_rgba(145, 178, 20, 235),
+                obstacle_inner: Color::from_rgba(155, 188, 15, 88),
 
                 player_head: Color::from_rgba(174, 206, 36, 255),
                 player_tail: Color::from_rgba(104, 140, 24, 255),
-                player_glow: Color::from_rgba(155, 188, 15, 38),
+                player_glow: Color::from_rgba(155, 188, 15, 44),
 
                 p2_head: Color::from_rgba(232, 250, 148, 255),
                 p2_tail: Color::from_rgba(139, 172, 15, 255),
-                p2_glow: Color::from_rgba(232, 250, 148, 42),
+                p2_glow: Color::from_rgba(232, 250, 148, 48),
 
                 boost_head: Color::from_rgba(208, 232, 92, 255),
                 boost_tail: Color::from_rgba(139, 172, 15, 255),
-                boost_glow: Color::from_rgba(208, 232, 92, 42),
+                boost_glow: Color::from_rgba(208, 232, 92, 48),
 
                 ai_head: Color::from_rgba(196, 224, 72, 255),
                 ai_tail: Color::from_rgba(84, 124, 34, 255),
-                ai_glow: Color::from_rgba(155, 188, 15, 38),
+                ai_glow: Color::from_rgba(155, 188, 15, 44),
 
                 rival_head: Color::from_rgba(139, 172, 15, 255),
                 rival_tail: Color::from_rgba(48, 98, 48, 255),
-                rival_glow: Color::from_rgba(139, 172, 15, 34),
+                rival_glow: Color::from_rgba(139, 172, 15, 40),
 
                 apple: Color::from_rgba(216, 240, 112, 255),
                 apple_leaf: Color::from_rgba(139, 172, 15, 255),
@@ -286,14 +284,14 @@ impl ThemePalette {
                 bonus_core: Color::from_rgba(244, 255, 196, 245),
                 laser: Color::from_rgba(244, 255, 196, 255),
 
-                frame_portal_a: Color::from_rgba(155, 188, 15, 235),
-                frame_portal_b: Color::from_rgba(188, 214, 62, 235),
-                frame_solid: Color::from_rgba(139, 172, 15, 235),
+                frame_portal_a: Color::from_rgba(155, 188, 15, 238),
+                frame_portal_b: Color::from_rgba(188, 214, 62, 238),
+                frame_solid: Color::from_rgba(139, 172, 15, 238),
                 combo_accent: Color::from_rgba(224, 246, 128, 255),
 
                 hud_main: Color::from_rgba(196, 224, 72, 255),
                 hud_muted: Color::from_rgba(124, 160, 44, 255),
-                overlay_bg: Color::from_rgba(10, 28, 12, 218),
+                overlay_bg: Color::from_rgba(9, 26, 11, 214),
             },
         }
     }

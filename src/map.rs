@@ -1,11 +1,9 @@
 use std::collections::VecDeque;
 
-use macroquad::prelude::*;
-
 use crate::rng::DetRng;
 use crate::types::{
-    BoostTile, Direction, GRID_HEIGHT, GRID_WIDTH, GameMode, MapMode, Point, TOTAL_CELLS, WallMode,
-    is_cardinal_adjacent, step_point,
+    BoostTile, Color, Direction, GRID_HEIGHT, GRID_WIDTH, GameMode, MapMode, Point, TOTAL_CELLS,
+    WallMode, is_cardinal_adjacent, step_point,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -13,6 +11,10 @@ pub struct PortalPair {
     pub a: Point,
     pub b: Point,
     pub color: Color,
+    /// Различимая буквенная метка пары (`'A'` / `'B'`) для быстрой читаемости.
+    pub label: char,
+    /// Индекс формы ядра (`0` = кольцо/круг, `1` = ромб) для цветовой доступности.
+    pub shape_id: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -143,7 +145,7 @@ impl GameMap {
                     continue;
                 }
                 for dir in Direction::ALL {
-                    let opp = opposite_dir(dir);
+                    let opp = dir.opposite();
                     if self.boost_runway_clear(a, dir, wall_mode)
                         && self.boost_runway_clear(b, opp, wall_mode)
                     {
@@ -161,7 +163,7 @@ impl GameMap {
             let idx = rng.usize(0..candidates.len());
             let (a, dir_a) = candidates.swap_remove(idx);
             let b = mirror_180(a);
-            let dir_b = opposite_dir(dir_a);
+            let dir_b = dir_a.opposite();
             if self
                 .boost_tiles
                 .iter()
@@ -233,7 +235,7 @@ impl GameMap {
                 .any(|(&n, &p)| n && !p);
         let turned_off = changed
             && !turned_on
-            && (prev_any_active && !now_any_active
+            && ((prev_any_active && !now_any_active)
                 || self
                     .active_lasers
                     .iter()
@@ -563,15 +565,6 @@ impl GameMap {
     }
 }
 
-const fn opposite_dir(d: Direction) -> Direction {
-    match d {
-        Direction::Up => Direction::Down,
-        Direction::Down => Direction::Up,
-        Direction::Left => Direction::Right,
-        Direction::Right => Direction::Left,
-    }
-}
-
 pub fn player_spawn_head(game_mode: GameMode, map_mode: MapMode) -> Point {
     if !game_mode.has_second_snake() && map_mode == MapMode::Open {
         Point::new(GRID_WIDTH / 2, GRID_HEIGHT / 2)
@@ -827,14 +820,14 @@ fn place_portal_pairs(
     safe: &[bool; TOTAL_CELLS],
     rng: &mut DetRng,
 ) -> Vec<PortalPair> {
-    let palette = [
-        Color::from_rgba(34, 211, 238, 255),
-        Color::from_rgba(232, 121, 249, 255),
+    let specs = [
+        (Color::from_rgba(34, 211, 238, 255), 'A', 0u8),
+        (Color::from_rgba(232, 121, 249, 255), 'B', 1u8),
     ];
 
     let mut pairs: Vec<PortalPair> = Vec::with_capacity(2);
 
-    for &color in &palette {
+    for (color, label, shape_id) in specs {
         let mut candidates = Vec::new();
 
         for y in 2..GRID_HEIGHT - 2 {
@@ -856,7 +849,13 @@ fn place_portal_pairs(
 
         if !candidates.is_empty() {
             let (a, b) = candidates[rng.usize(0..candidates.len())];
-            pairs.push(PortalPair { a, b, color });
+            pairs.push(PortalPair {
+                a,
+                b,
+                color,
+                label,
+                shape_id,
+            });
         }
     }
 
