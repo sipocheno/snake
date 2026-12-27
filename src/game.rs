@@ -362,8 +362,8 @@ impl Game {
             GameMode::Solo | GameMode::Roguelite | GameMode::Daily => None,
         };
 
-        let ai = Autopilot::new(&mut rng);
-        let ai2 = Autopilot::new(&mut rng);
+        let ai = Autopilot::new(&mut rng, Some(&player.body));
+        let ai2 = Autopilot::new(&mut rng, rival.as_ref().map(|r| &r.body));
         let powerup_spawn_timer = rng.f32_range(POWERUP_SPAWN_MIN, POWERUP_SPAWN_MAX);
         let daily_date = if game_mode == GameMode::Daily {
             Some(daily_info.date_key.clone())
@@ -932,6 +932,8 @@ impl Game {
                 wall_mode: self.wall_mode,
                 phase_timer: self.player.phase_timer,
                 tick_duration: self.player.tick_duration,
+                elapsed: self.stats.elapsed,
+
                 strategy: self.ai_strategy,
                 last_portal_id: self.player.last_portal_id,
             };
@@ -958,6 +960,8 @@ impl Game {
                     wall_mode: self.wall_mode,
                     phase_timer: self.player.phase_timer,
                     tick_duration: self.player.tick_duration,
+                    elapsed: self.stats.elapsed,
+
                     strategy: self.ai_strategy,
                     last_portal_id: self.player.last_portal_id,
                 };
@@ -987,6 +991,7 @@ impl Game {
                     wall_mode: self.wall_mode,
                     phase_timer: rival.phase_timer,
                     tick_duration: rival.tick_duration,
+                    elapsed: self.stats.elapsed,
                     strategy: strat,
                     last_portal_id: rival.last_portal_id,
                 };
@@ -1197,6 +1202,10 @@ impl Game {
                     .apply_explosive_force(cell_center(sp), 36.0, 4.5);
                 self.add_shake_scaled(4.5, 9.0);
                 audio.play_panned(&audio.laser_on, AudioBank::pan_from_grid_x(sp.x), 0.30);
+            }
+            if !silent && let Some(dp) = fb.drone_stepped {
+                self.spring_grid
+                    .apply_explosive_force(cell_center(dp), 12.0, 2.4);
             }
             if self.player.phase_timer <= 0.0
                 && let Some(&hit) = self
@@ -1541,6 +1550,8 @@ impl Game {
                     wall_mode: self.wall_mode,
                     phase_timer: self.player.phase_timer,
                     tick_duration: self.player.tick_duration,
+                    elapsed: self.stats.elapsed,
+
                     strategy: self.ai_strategy,
                     last_portal_id: self.player.last_portal_id,
                 };
@@ -1572,6 +1583,7 @@ impl Game {
                     wall_mode: self.wall_mode,
                     phase_timer: rival.phase_timer,
                     tick_duration: rival.tick_duration,
+                    elapsed: self.stats.elapsed,
                     strategy: strat,
                     last_portal_id: rival.last_portal_id,
                 };
