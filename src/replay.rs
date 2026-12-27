@@ -14,6 +14,8 @@ pub struct ReplayRecorder {
     pub lasers_enabled: bool,
     pub ai_enabled: bool,
     pub ai_strategy: AiStrategy,
+    pub ai2_strategy: AiStrategy,
+    pub daily_date: Option<String>,
     pub events: Vec<ReplayEvent>,
     pub ghost_steps: Vec<GhostStep>,
 }
@@ -29,6 +31,8 @@ impl ReplayRecorder {
         lasers_enabled: bool,
         ai_enabled: bool,
         ai_strategy: AiStrategy,
+        ai2_strategy: AiStrategy,
+        daily_date: Option<String>,
     ) -> Self {
         Self {
             seed,
@@ -39,6 +43,8 @@ impl ReplayRecorder {
             lasers_enabled,
             ai_enabled,
             ai_strategy,
+            ai2_strategy,
+            daily_date,
             events: Vec::with_capacity(256),
             ghost_steps: Vec::with_capacity(512),
         }
@@ -49,7 +55,6 @@ impl ReplayRecorder {
     }
 
     pub fn record_ghost_step(&mut self, head: Point, grew: bool, tick: u64) {
-        // Ограничиваем длину призрака для компактного save.json
         if self.ghost_steps.len() < 8_000 {
             self.ghost_steps.push(GhostStep {
                 head,
@@ -78,6 +83,8 @@ impl ReplayRecorder {
             lasers_enabled: self.lasers_enabled,
             ai_enabled: self.ai_enabled,
             ai_strategy: self.ai_strategy,
+            ai2_strategy: self.ai2_strategy,
+            daily_date: self.daily_date.clone(),
             final_score,
             total_ticks,
             events: self.events.clone(),
@@ -153,15 +160,17 @@ impl GhostRunner {
         current_seed: u64,
         map_mode: MapMode,
         lasers_enabled: bool,
+        enabled: bool,
     ) -> Self {
+        if !enabled {
+            return Self::empty();
+        }
         let Some(rep) = replay else {
             return Self::empty();
         };
         if rep.ghost_steps.is_empty() {
             return Self::empty();
         }
-        // На процедурных картах с препятствиями/лазерами призрак с другого сида
-        // несовместим с геометрией арены и полз бы сквозь стены.
         let same_geometry =
             rep.seed == current_seed || (map_mode == MapMode::Open && !lasers_enabled);
         if rep.map_mode != map_mode || rep.lasers_enabled != lasers_enabled || !same_geometry {

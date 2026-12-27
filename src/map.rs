@@ -4,7 +4,7 @@ use macroquad::prelude::*;
 
 use crate::rng::DetRng;
 use crate::types::{
-    Direction, GRID_HEIGHT, GRID_WIDTH, GameMode, MapMode, Point, TOTAL_CELLS, WallMode,
+    BoostTile, Direction, GRID_HEIGHT, GRID_WIDTH, GameMode, MapMode, Point, TOTAL_CELLS, WallMode,
     is_cardinal_adjacent, step_point,
 };
 
@@ -57,7 +57,7 @@ pub struct GameMap {
     pub warning_lasers: [bool; TOTAL_CELLS],
     pub portals: Vec<PortalPair>,
     pub lasers: Vec<LaserBarrier>,
-    pub mode: MapMode,
+    pub boost_tiles: Vec<BoostTile>,
     pub shrink_rings: i32,
 }
 
@@ -106,7 +106,7 @@ impl GameMap {
             warning_lasers: [false; TOTAL_CELLS],
             portals,
             lasers: Vec::new(),
-            mode,
+            boost_tiles: Vec::new(),
             shrink_rings: 0,
         };
 
@@ -117,14 +117,91 @@ impl GameMap {
             }
         }
 
+        // Односторонние буст-плитки генерируются в WarpArena и Roguelite
+        if mode == MapMode::WarpArena || game_mode == GameMode::Roguelite {
+            map.place_boost_tiles(&spawn_safe, wall_mode, rng);
+        }
+
         map
     }
 
-    pub fn update_lasers(&mut self, elapsed: f32) -> bool {
-        if self.lasers.is_empty() {
+    fn place_boost_tiles(
+        &mut self,
+        spawn_safe: &[bool; TOTAL_CELLS],
+        wall_mode: WallMode,
+        rng: &mut DetRng,
+    ) {
+        let mut candidates: Vec<(Point, Direction)> = Vec::new();
+        for y in 2..(GRID_HEIGHT - 2) {
+            for x in 2..(GRID_WIDTH / 2) {
+                let a = Point::new(x, y);
+                let b = mirror_180(a);
+                if a == b
+                    || !self.boost_spot_valid(a, spawn_safe)
+                    || !self.boost_spot_valid(b, spawn_safe)
+                {
+                    continue;
+                }
+                for dir in Direction::ALL {
+                    let opp = opposite_dir(dir);
+                    if self.boost_runway_clear(a, dir, wall_mode)
+                        && self.boost_runway_clear(b, opp, wall_mode)
+                    {
+                        candidates.push((a, dir));
+                    }
+                }
+            }
+        }
+
+        let target_pairs = 2usize;
+        for _ in 0..target_pairs {
+            if candidates.is_empty() {
+                break;
+            }
+            let idx = rng.usize(0..candidates.len());
+            let (a, dir_a) = candidates.swap_remove(idx);
+            let b = mirror_180(a);
+            let dir_b = opposite_dir(dir_a);
+            if self
+                .boost_tiles
+                .iter()
+                .any(|t| (t.pos.x - a.x).abs() + (t.pos.y - a.y).abs() < 4)
+            {
+                continue;
+            }
+            self.boost_tiles.push(BoostTile { pos: a, dir: dir_a });
+            self.boost_tiles.push(BoostTile { pos: b, dir: dir_b });
+        }
+    }
+
+    fn boost_spot_valid(&self, p: Point, spawn_safe: &[bool; TOTAL_CELLS]) -> bool {
+        p.in_bounds()
+            && !self.obstacles[p.to_index()]
+            && !spawn_safe[p.to_index()]
+            && !self.is_portal(p)
+            && !self.is_laser_cell(p)
+            && !self.is_near_portal(p)
+    }
+
+    fn boost_runway_clear(&self, p: Point, dir: Direction, wall_mode: WallMode) -> bool {
+        let Some(n1) = step_point(p, dir, wall_mode) else {
             return false;
+        };
+        let Some(n2) = step_point(n1, dir, wall_mode) else {
+            return false;
+        };
+        !self.obstacles[n1.to_index()]
+            && !self.obstacles[n2.to_index()]
+            && !self.is_portal(n1)
+            && !self.is_laser_cell(n1)
+    }
+
+    pub fn update_lasers(&mut self, elapsed: f32) -> (bool, bool, bool) {
+        if self.lasers.is_empty() {
+            return (false, false, false);
         }
         let prev_active = self.active_lasers;
+        let prev_any_active = prev_active.iter().any(|&v| v);
         self.active_lasers.fill(false);
         self.warning_lasers.fill(false);
 
@@ -146,7 +223,23 @@ impl GameMap {
             }
         }
 
-        prev_active != self.active_lasers
+        let changed = prev_active != self.active_lasers;
+        let now_any_active = self.active_lasers.iter().any(|&v| v);
+        let turned_on = changed
+            && self
+                .active_lasers
+                .iter()
+                .zip(prev_active.iter())
+                .any(|(&n, &p)| n && !p);
+        let turned_off = changed
+            && !turned_on
+            && (prev_any_active && !now_any_active
+                || self
+                    .active_lasers
+                    .iter()
+                    .zip(prev_active.iter())
+                    .any(|(&n, &p)| !n && p));
+        (changed, turned_on, turned_off)
     }
 
     /// Добавляет динамический лазерный барьер (используется при старте и в перках Roguelite).
@@ -164,7 +257,6 @@ impl GameMap {
             return false;
         }
 
-        // Горизонтальные и вертикальные лучи длиной 3..4 клетки
         for horizontal in [true, false] {
             for len in [4i32, 3] {
                 if horizontal {
@@ -221,7 +313,7 @@ impl GameMap {
     }
 
     fn laser_emitter_valid(&self, p: Point) -> bool {
-        p.in_bounds() && !self.is_portal(p) && !self.is_laser_cell(p)
+        p.in_bounds() && !self.is_portal(p) && !self.is_laser_cell(p) && !self.is_boost_tile(p)
     }
 
     fn laser_cells_valid(&self, cells: &[Point], forbidden: &[bool; TOTAL_CELLS]) -> bool {
@@ -230,6 +322,7 @@ impl GameMap {
                 || self.obstacles[p.to_index()]
                 || forbidden[p.to_index()]
                 || self.is_portal(p)
+                || self.is_boost_tile(p)
             {
                 return false;
             }
@@ -274,6 +367,8 @@ impl GameMap {
                 || self.is_near_portal(b)
                 || self.is_laser_cell(a)
                 || self.is_laser_cell(b)
+                || self.is_boost_tile(a)
+                || self.is_boost_tile(b)
             {
                 continue;
             }
@@ -330,7 +425,6 @@ impl GameMap {
         let reachable =
             reachable_mask_with_portals(&candidate, &self.portals, seed_point, wall_mode);
 
-        // Проверяем, что все сегменты змейки и все порталы остаются в единой достижимой компоненте
         if snake_body
             .iter()
             .any(|seg| !seg.in_bounds() || !reachable[seg.to_index()])
@@ -345,7 +439,6 @@ impl GameMap {
             return false;
         }
 
-        // Запечатываем отрезанные процедурными стенами пустые карманы, чтобы еда никогда там не спавнилась
         for (idx, wall) in candidate.iter_mut().enumerate() {
             if !*wall && !reachable[idx] {
                 *wall = true;
@@ -357,7 +450,8 @@ impl GameMap {
         }
 
         self.obstacles = candidate;
-        // Удаляем лазеры, если хотя бы одна их клетка оказалась замурована
+        self.boost_tiles
+            .retain(|b| !self.obstacles[b.pos.to_index()]);
         self.lasers
             .retain(|b| b.cells.iter().all(|c| !self.obstacles[c.to_index()]));
         self.active_lasers.fill(false);
@@ -379,6 +473,14 @@ impl GameMap {
         }
         self.shrink_rings += 1;
         true
+    }
+
+    pub fn boost_tile_at(&self, p: Point) -> Option<BoostTile> {
+        self.boost_tiles.iter().copied().find(|b| b.pos == p)
+    }
+
+    pub fn is_boost_tile(&self, p: Point) -> bool {
+        self.boost_tiles.iter().any(|b| b.pos == p)
     }
 
     pub fn is_obstacle(&self, p: Point) -> bool {
@@ -450,11 +552,23 @@ impl GameMap {
     }
 
     pub fn has_features(&self) -> bool {
-        !self.portals.is_empty() || !self.lasers.is_empty() || self.obstacles.iter().any(|&o| o)
+        !self.portals.is_empty()
+            || !self.lasers.is_empty()
+            || !self.boost_tiles.is_empty()
+            || self.obstacles.iter().any(|&o| o)
     }
 
     pub fn open_cells_total(&self) -> usize {
         self.obstacles.iter().filter(|&&o| !o).count()
+    }
+}
+
+const fn opposite_dir(d: Direction) -> Direction {
+    match d {
+        Direction::Up => Direction::Down,
+        Direction::Down => Direction::Up,
+        Direction::Left => Direction::Right,
+        Direction::Right => Direction::Left,
     }
 }
 
@@ -477,7 +591,6 @@ fn mirror_180(p: Point) -> Point {
 fn build_spawn_safe_mask(game_mode: GameMode) -> [bool; TOTAL_CELLS] {
     let mut safe = [false; TOTAL_CELLS];
 
-    // Безопасная зона первого игрока (и центр для открытого Solo/Roguelite)
     for y in 4..=7 {
         for x in 1..=10 {
             safe[Point::new(x, y).to_index()] = true;
@@ -491,7 +604,6 @@ fn build_spawn_safe_mask(game_mode: GameMode) -> [bool; TOTAL_CELLS] {
         }
     }
 
-    // Симметричная зона второго игрока / AI-соперника
     if game_mode.has_second_snake() {
         for y in 12..=15 {
             for x in 9..=18 {

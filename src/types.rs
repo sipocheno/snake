@@ -7,7 +7,7 @@ pub const GRID_WIDTH: i32 = 20;
 pub const GRID_HEIGHT: i32 = 20;
 pub const TOTAL_CELLS: usize = (GRID_WIDTH * GRID_HEIGHT) as usize;
 
-pub const HUD_HEIGHT: f32 = 82.0;
+pub const HUD_HEIGHT: f32 = 86.0;
 pub const FOOTER_HEIGHT: f32 = 34.0;
 pub const BOARD_PADDING: f32 = 20.0;
 
@@ -27,6 +27,81 @@ pub const MAGNET_DURATION: f32 = 7.0;
 pub const MAGNET_RANGE: i32 = 5;
 
 pub const ROGUELITE_WAVE_APPLES: u32 = 6;
+
+pub const NEAR_MISS_SCORE: u32 = 5;
+pub const NEAR_MISS_COMBO_BONUS: f32 = 0.85;
+pub const NEAR_MISS_COOLDOWN: f32 = 0.45;
+
+pub const BOOST_PAD_DURATION: f32 = 1.15;
+pub const BOOST_PAD_MULT: f32 = 1.48;
+pub const BOOST_PAD_SCORE: u32 = 10;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum Lang {
+    #[default]
+    En,
+    Ru,
+}
+
+impl Lang {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::En => Self::Ru,
+            Self::Ru => Self::En,
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::En => "EN",
+            Self::Ru => "RU",
+        }
+    }
+}
+
+fn default_sfx_vol() -> f32 {
+    0.85
+}
+fn default_music_vol() -> f32 {
+    0.75
+}
+fn default_one() -> f32 {
+    1.0
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UserSettings {
+    #[serde(default = "default_sfx_vol")]
+    pub sfx_volume: f32,
+    #[serde(default = "default_music_vol")]
+    pub music_volume: f32,
+    #[serde(default = "default_one")]
+    pub bloom_intensity: f32,
+    #[serde(default = "default_one")]
+    pub shake_intensity: f32,
+    #[serde(default = "default_true")]
+    pub ghost_enabled: bool,
+    pub ghost_same_seed: bool,
+    pub lang: Lang,
+}
+
+impl Default for UserSettings {
+    fn default() -> Self {
+        Self {
+            sfx_volume: default_sfx_vol(),
+            music_volume: default_music_vol(),
+            bloom_intensity: 1.0,
+            shake_intensity: 1.0,
+            ghost_enabled: true,
+            ghost_same_seed: false,
+            lang: Lang::En,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Point {
@@ -85,6 +160,12 @@ impl Direction {
                 | (Self::Right, Self::Left)
         )
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BoostTile {
+    pub pos: Point,
+    pub dir: Direction,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
@@ -152,13 +233,6 @@ impl WallMode {
         }
     }
 
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Portal => "PORTAL (WRAP)",
-            Self::Solid => "SOLID WALLS",
-        }
-    }
-
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::Portal => "PORTAL",
@@ -174,6 +248,8 @@ pub enum GameMode {
     VsAi,
     Local2P,
     Roguelite,
+    Daily,
+    AiSpectator,
 }
 
 impl GameMode {
@@ -182,16 +258,9 @@ impl GameMode {
             Self::Solo => Self::VsAi,
             Self::VsAi => Self::Local2P,
             Self::Local2P => Self::Roguelite,
-            Self::Roguelite => Self::Solo,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Solo => "SOLO",
-            Self::VsAi => "PLAYER VS AI",
-            Self::Local2P => "2P LOCAL",
-            Self::Roguelite => "ROGUELITE",
+            Self::Roguelite => Self::Daily,
+            Self::Daily => Self::AiSpectator,
+            Self::AiSpectator => Self::Solo,
         }
     }
 
@@ -201,11 +270,17 @@ impl GameMode {
             Self::VsAi => "VS AI",
             Self::Local2P => "2P",
             Self::Roguelite => "ROGUE",
+            Self::Daily => "DAILY",
+            Self::AiSpectator => "AI-VS-AI",
         }
     }
 
     pub const fn has_second_snake(self) -> bool {
-        matches!(self, Self::VsAi | Self::Local2P)
+        matches!(self, Self::VsAi | Self::Local2P | Self::AiSpectator)
+    }
+
+    pub const fn is_ai_spectator(self) -> bool {
+        matches!(self, Self::AiSpectator)
     }
 }
 
@@ -223,14 +298,6 @@ impl MapMode {
             Self::Open => Self::Obstacles,
             Self::Obstacles => Self::WarpArena,
             Self::WarpArena => Self::Open,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Open => "OPEN GRID",
-            Self::Obstacles => "PROCEDURAL WALLS",
-            Self::WarpArena => "WALLS + PORTALS",
         }
     }
 
@@ -290,6 +357,16 @@ impl ThemeId {
         }
     }
 
+    pub const fn index(self) -> u32 {
+        match self {
+            Self::CyberNeon => 0,
+            Self::Synthwave => 1,
+            Self::Matrix => 2,
+            Self::Gruvbox => 3,
+            Self::GameBoy => 4,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::CyberNeon => "CYBER NEON",
@@ -338,6 +415,8 @@ impl AiStrategy {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GameState {
     Menu,
+    Settings,
+    Leaderboard,
     Playing,
     Paused,
     PerkSelect,
@@ -388,13 +467,21 @@ impl PowerUpKind {
             Self::Magnet => Color::from_rgba(244, 114, 182, 255),
         }
     }
+}
 
-    pub const fn label(self) -> &'static str {
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum PerkRarity {
+    Common,
+    Rare,
+    Corrupted,
+}
+
+impl PerkRarity {
+    pub const fn color(self) -> Color {
         match self {
-            Self::SlowMo => "SLOW-MO",
-            Self::Phase => "PHASE",
-            Self::Scissors => "SCISSORS",
-            Self::Magnet => "MAGNET",
+            Self::Common => Color::from_rgba(148, 163, 184, 255),
+            Self::Rare => Color::from_rgba(56, 189, 248, 255),
+            Self::Corrupted => Color::from_rgba(244, 63, 94, 255),
         }
     }
 }
@@ -419,36 +506,22 @@ impl PerkKind {
         Self::PhaseMaster,
     ];
 
-    pub const fn title(self) -> &'static str {
+    pub const fn rarity(self) -> PerkRarity {
         match self {
-            Self::ComboExtender => "HYPER FLOW",
-            Self::OverclockScore => "OVERCLOCK",
-            Self::PowerSurge => "POWER SURGE",
-            Self::LaserGrid => "LASER HAZARD",
-            Self::ArenaCompression => "SHRINK ZONE",
-            Self::PhaseMaster => "GHOST CORE",
+            Self::ComboExtender | Self::OverclockScore => PerkRarity::Common,
+            Self::PowerSurge | Self::PhaseMaster => PerkRarity::Rare,
+            Self::LaserGrid | Self::ArenaCompression => PerkRarity::Corrupted,
         }
     }
 
-    pub const fn reward_text(self) -> &'static str {
+    pub const fn badge(self) -> &'static str {
         match self {
-            Self::ComboExtender => "+2.2S COMBO  +15% PTS",
-            Self::OverclockScore => "+45% COMBO POINTS",
-            Self::PowerSurge => "+45% BUFFS  +30% DUR",
-            Self::LaserGrid => "+30% PTS  +120 BONUS",
-            Self::ArenaCompression => "+50% PTS  TRIM -3",
-            Self::PhaseMaster => "+25% BUFFS  +3S PHASE",
-        }
-    }
-
-    pub const fn risk_text(self) -> &'static str {
-        match self {
-            Self::ComboExtender => "RISK: +8% SPEED",
-            Self::OverclockScore => "RISK: +14% SPEED",
-            Self::PowerSurge => "RISK: +2 WALL BLOCKS",
-            Self::LaserGrid => "RISK: +LASER BARRIER",
-            Self::ArenaCompression => "RISK: ARENA SHRINKS",
-            Self::PhaseMaster => "RISK: +6% SPD  -TTL",
+            Self::ComboExtender => "FLW",
+            Self::OverclockScore => "OVC",
+            Self::PowerSurge => "SRG",
+            Self::LaserGrid => "LSR",
+            Self::ArenaCompression => "SHK",
+            Self::PhaseMaster => "PHS",
         }
     }
 
@@ -464,6 +537,50 @@ impl PerkKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum SynergyKind {
+    Overdrive,
+    PrismPhase,
+    Singularity,
+    SpectralChain,
+}
+
+impl SynergyKind {
+    pub const ALL: [Self; 4] = [
+        Self::Overdrive,
+        Self::PrismPhase,
+        Self::Singularity,
+        Self::SpectralChain,
+    ];
+
+    pub const fn pair(self) -> (PerkKind, PerkKind) {
+        match self {
+            Self::Overdrive => (PerkKind::ComboExtender, PerkKind::OverclockScore),
+            Self::PrismPhase => (PerkKind::LaserGrid, PerkKind::PhaseMaster),
+            Self::Singularity => (PerkKind::PowerSurge, PerkKind::ArenaCompression),
+            Self::SpectralChain => (PerkKind::ComboExtender, PerkKind::PhaseMaster),
+        }
+    }
+
+    pub const fn badge(self) -> &'static str {
+        match self {
+            Self::Overdrive => "SYN:OVD",
+            Self::PrismPhase => "SYN:PRM",
+            Self::Singularity => "SYN:SNG",
+            Self::SpectralChain => "SYN:SPC",
+        }
+    }
+
+    pub const fn color(self) -> Color {
+        match self {
+            Self::Overdrive => Color::from_rgba(253, 224, 71, 255),
+            Self::PrismPhase => Color::from_rgba(56, 189, 248, 255),
+            Self::Singularity => Color::from_rgba(232, 121, 249, 255),
+            Self::SpectralChain => Color::from_rgba(52, 211, 153, 255),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RogueliteMods {
     pub wave: u32,
@@ -475,6 +592,7 @@ pub struct RogueliteMods {
     pub buff_dur_mult: f32,
     pub bonus_ttl_mult: f32,
     pub picked_perks: Vec<PerkKind>,
+    pub active_synergies: Vec<SynergyKind>,
     pub offered_perks: [PerkKind; 3],
     pub selected_offer: usize,
 }
@@ -491,6 +609,7 @@ impl Default for RogueliteMods {
             buff_dur_mult: 1.0,
             bonus_ttl_mult: 1.0,
             picked_perks: Vec::new(),
+            active_synergies: Vec::new(),
             offered_perks: [
                 PerkKind::ComboExtender,
                 PerkKind::OverclockScore,
@@ -499,6 +618,76 @@ impl Default for RogueliteMods {
             selected_offer: 0,
         }
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct DailyChallengeInfo {
+    pub date_key: String,
+    pub seed: u64,
+    pub map_mode: MapMode,
+    pub wall_mode: WallMode,
+    pub speed_preset: SpeedPreset,
+    pub lasers_enabled: bool,
+}
+
+impl DailyChallengeInfo {
+    pub fn today() -> Self {
+        let (y, m, d) = utc_today_ymd();
+        Self::from_ymd(y, m, d)
+    }
+
+    pub fn from_ymd(y: i32, m: u32, d: u32) -> Self {
+        let date_key = format!("{y:04}-{m:02}-{d:02}");
+        let packed = ((y as u64) << 16) | ((m as u64) << 8) | (d as u64);
+        let seed = daily_hash(packed ^ 0xD1B5_4A32_D192_ED03);
+        let mut rng = DetRng::from_seed(seed ^ 0x517C_C1B7_2722_0A95);
+        let map_mode = match rng.usize(0..3) {
+            0 => MapMode::Open,
+            1 => MapMode::Obstacles,
+            _ => MapMode::WarpArena,
+        };
+        let wall_mode = if rng.bool() {
+            WallMode::Portal
+        } else {
+            WallMode::Solid
+        };
+        let speed_preset = match rng.usize(0..3) {
+            0 => SpeedPreset::Chill,
+            1 => SpeedPreset::Classic,
+            _ => SpeedPreset::Turbo,
+        };
+        let lasers_enabled = rng.bool() || map_mode == MapMode::Open;
+        Self {
+            date_key,
+            seed,
+            map_mode,
+            wall_mode,
+            speed_preset,
+            lasers_enabled,
+        }
+    }
+}
+
+pub fn utc_today_ymd() -> (i32, u32, u32) {
+    let secs = macroquad::miniquad::date::now();
+    let z = (secs / 86_400.0).floor() as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year as i32, m as u32, d as u32)
+}
+
+const fn daily_hash(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -532,6 +721,7 @@ pub struct RunStats {
     pub peak_fill_pct: f32,
     pub powerups_collected: u32,
     pub bonuses_collected: u32,
+    pub near_misses: u32,
     pub sample_accum: f32,
     pub samples: Vec<RunSample>,
 }
@@ -573,6 +763,7 @@ pub struct GhostStep {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ReplayData {
     pub seed: u64,
     pub game_mode: GameMode,
@@ -582,10 +773,33 @@ pub struct ReplayData {
     pub lasers_enabled: bool,
     pub ai_enabled: bool,
     pub ai_strategy: AiStrategy,
+    pub ai2_strategy: AiStrategy,
+    pub daily_date: Option<String>,
     pub final_score: u32,
     pub total_ticks: u64,
     pub events: Vec<ReplayEvent>,
     pub ghost_steps: Vec<GhostStep>,
+}
+
+impl Default for ReplayData {
+    fn default() -> Self {
+        Self {
+            seed: 1,
+            game_mode: GameMode::Solo,
+            map_mode: MapMode::Open,
+            wall_mode: WallMode::Portal,
+            speed_preset: SpeedPreset::Classic,
+            lasers_enabled: false,
+            ai_enabled: false,
+            ai_strategy: AiStrategy::Hamiltonian,
+            ai2_strategy: AiStrategy::Voronoi,
+            daily_date: None,
+            final_score: 0,
+            total_ticks: 0,
+            events: Vec::new(),
+            ghost_steps: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

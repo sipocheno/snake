@@ -15,13 +15,23 @@ pub fn measure_vector_text(text: &str, size: f32) -> f32 {
     count as f32 * glyph_w + (count.saturating_sub(1)) as f32 * spacing
 }
 
+/// Подбирает размер векторного текста, чтобы он гарантированно поместился в `max_w`.
+pub fn fit_vector_size(text: &str, desired: f32, max_w: f32) -> f32 {
+    let w = measure_vector_text(text, desired);
+    if w > max_w && w > 0.01 {
+        (desired * (max_w / w)).clamp(6.5, desired)
+    } else {
+        desired
+    }
+}
+
 /// Рисует процедурный неоновый векторный текст (капсулы + опциональное свечение для Bloom).
 pub fn draw_vector_text(text: &str, x: f32, y: f32, size: f32, color: Color, glow: bool) {
     let glyph_w = size * 0.56;
     let glyph_h = size;
     let advance = glyph_w + size * 0.16;
-    let stroke = (size * 0.095).clamp(1.3, 4.4);
-    let glow_stroke = stroke * 2.5;
+    let stroke = (size * 0.095).clamp(1.15, 4.4);
+    let glow_stroke = stroke * 2.4;
     let glow_col = with_alpha(color, color.a * 0.24);
 
     let mut cx = x;
@@ -56,6 +66,19 @@ pub fn draw_vector_text(text: &str, x: f32, y: f32, size: f32, color: Color, glo
     }
 }
 
+pub fn draw_vector_text_fit(
+    text: &str,
+    x: f32,
+    y: f32,
+    desired_size: f32,
+    max_w: f32,
+    color: Color,
+    glow: bool,
+) {
+    let sz = fit_vector_size(text, desired_size, max_w);
+    draw_vector_text(text, x, y, sz, color, glow);
+}
+
 pub fn draw_vector_text_centered(
     text: &str,
     center_x: f32,
@@ -73,6 +96,19 @@ pub fn draw_vector_text_centered(
         color,
         glow,
     );
+}
+
+pub fn draw_vector_text_centered_fit(
+    text: &str,
+    center_x: f32,
+    center_y: f32,
+    desired_size: f32,
+    max_w: f32,
+    color: Color,
+    glow: bool,
+) {
+    let sz = fit_vector_size(text, desired_size, max_w);
+    draw_vector_text_centered(text, center_x, center_y, sz, color, glow);
 }
 
 fn draw_capsule_seg(x1: f32, y1: f32, x2: f32, y2: f32, thickness: f32, color: Color) {
@@ -361,7 +397,7 @@ fn glyph_segments(ch: char) -> &'static [Seg] {
             (0.04, 1.0, 0.96, 1.0),
         ],
 
-        // Остальная базовая кириллица (Б, Г, Д, Ж, З, И, Й, Л, П, У, Ф, Ц, Ч, Ш, Щ, Ы, Ь, Ъ, Э, Ю, Я)
+        // Остальная базовая кириллица
         'Б' => &[
             (0.95, 0.0, 0.08, 0.0),
             (0.08, 0.0, 0.08, 1.0),

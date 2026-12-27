@@ -14,6 +14,10 @@ const PENTATONIC_HZ: [f32; 8] = [
     523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66, 1318.51,
 ];
 
+/// Длительность бесшовного синтвейв-лупа при 120 BPM (4 такта = 16 долей).
+const MUSIC_LOOP_DUR: f32 = 8.0;
+const BEAT_DUR: f32 = 0.5;
+
 pub struct StereoSfx {
     buckets: [Option<Sound>; 3],
 }
@@ -44,10 +48,14 @@ pub struct MusicLayers {
     bass: Option<Sound>,
     drums: Option<Sound>,
     lead: Option<Sound>,
+    muffled: Option<Sound>,
     started: bool,
     bass_vol: f32,
     drums_vol: f32,
     lead_vol: f32,
+    muffled_vol: f32,
+    clock: f32,
+    beat_pulse: f32,
 }
 
 pub struct AudioBank {
@@ -62,14 +70,26 @@ pub struct AudioBank {
     pub win: Option<Sound>,
     pub toggle: Option<Sound>,
     pub laser_warn: StereoSfx,
+    pub laser_on: StereoSfx,
+    pub laser_off: StereoSfx,
+    pub near_miss: StereoSfx,
+    pub boost_pad: StereoSfx,
     pub perk: Option<Sound>,
+    pub synergy: Option<Sound>,
     pub music: MusicLayers,
     pub muted: bool,
     pub music_enabled: bool,
+    pub sfx_volume: f32,
+    pub music_volume: f32,
 }
 
 impl AudioBank {
-    pub async fn init(muted: bool, music_enabled: bool) -> Self {
+    pub async fn init(
+        muted: bool,
+        music_enabled: bool,
+        sfx_volume: f32,
+        music_volume: f32,
+    ) -> Self {
         let sr = 44_100u32;
 
         let mut eat_combo = Vec::with_capacity(PENTATONIC_HZ.len());
@@ -84,6 +104,10 @@ impl AudioBank {
         let scissors = StereoSfx::from_mono(sr, &synth_scissors_samples(sr)).await;
         let crash = StereoSfx::from_mono(sr, &synth_crash_samples(sr)).await;
         let laser_warn = StereoSfx::from_mono(sr, &synth_laser_warn_samples(sr)).await;
+        let laser_on = StereoSfx::from_mono(sr, &synth_laser_on_samples(sr)).await;
+        let laser_off = StereoSfx::from_mono(sr, &synth_laser_off_samples(sr)).await;
+        let near_miss = StereoSfx::from_mono(sr, &synth_near_miss_samples(sr)).await;
+        let boost_pad = StereoSfx::from_mono(sr, &synth_boost_pad_samples(sr)).await;
 
         let slowmo =
             load_sound_from_bytes(&encode_wav_stereo_i16(sr, &synth_slowmo_samples(sr), 0.0))
@@ -102,17 +126,25 @@ impl AudioBank {
         let perk = load_sound_from_bytes(&encode_wav_stereo_i16(sr, &synth_perk_samples(sr), 0.0))
             .await
             .ok();
+        let synergy =
+            load_sound_from_bytes(&encode_wav_stereo_i16(sr, &synth_synergy_samples(sr), 0.0))
+                .await
+                .ok();
 
         let music_sr = 22_050u32;
-        let (bass_wav, drums_wav, lead_wav) = synth_synthwave_layers(music_sr);
+        let (bass_wav, drums_wav, lead_wav, muffled_wav) = synth_synthwave_layers(music_sr);
         let music = MusicLayers {
             bass: load_sound_from_bytes(&bass_wav).await.ok(),
             drums: load_sound_from_bytes(&drums_wav).await.ok(),
             lead: load_sound_from_bytes(&lead_wav).await.ok(),
+            muffled: load_sound_from_bytes(&muffled_wav).await.ok(),
             started: false,
             bass_vol: 0.0,
             drums_vol: 0.0,
             lead_vol: 0.0,
+            muffled_vol: 0.0,
+            clock: 0.0,
+            beat_pulse: 0.0,
         };
 
         Self {
@@ -127,10 +159,17 @@ impl AudioBank {
             win,
             toggle,
             laser_warn,
+            laser_on,
+            laser_off,
+            near_miss,
+            boost_pad,
             perk,
+            synergy,
             music,
             muted,
             music_enabled,
+            sfx_volume: sfx_volume.clamp(0.0, 1.0),
+            music_volume: music_volume.clamp(0.0, 1.0),
         }
     }
 
@@ -139,23 +178,29 @@ impl AudioBank {
         (norm * 2.0 - 1.0).clamp(-1.0, 1.0)
     }
 
+    /// Возвращает синхронизированный с бочкой синтвейва (120 BPM) импульс в диапазоне `0.0..=1.0`.
+    pub fn beat_pulse(&self) -> f32 {
+        self.music.beat_pulse
+    }
+
     pub fn play(&self, sound: &Option<Sound>, volume: f32) {
-        if self.muted {
+        if self.muted || self.sfx_volume <= 0.001 {
             return;
         }
+        let v = (volume * self.sfx_volume).clamp(0.0, 1.0);
         if let Some(snd) = sound {
             play_sound(
                 snd,
                 PlaySoundParams {
                     looped: false,
-                    volume,
+                    volume: v,
                 },
             );
         }
     }
 
     pub fn play_panned(&self, sfx: &StereoSfx, pan: f32, volume: f32) {
-        if self.muted {
+        if self.muted || self.sfx_volume <= 0.001 {
             return;
         }
         self.play(sfx.pick(pan), volume);
@@ -171,11 +216,16 @@ impl AudioBank {
     }
 
     pub fn ensure_music_started(&mut self) {
-        if self.music.started || self.muted || !self.music_enabled {
+        if self.music.started || self.muted || !self.music_enabled || self.music_volume <= 0.001 {
             return;
         }
         let mut any_started = false;
-        for layer in [&self.music.bass, &self.music.drums, &self.music.lead] {
+        for layer in [
+            &self.music.bass,
+            &self.music.drums,
+            &self.music.lead,
+            &self.music.muffled,
+        ] {
             if let Some(snd) = layer {
                 play_sound(
                     snd,
@@ -187,14 +237,23 @@ impl AudioBank {
                 any_started = true;
             }
         }
-        self.music.started = any_started;
+        if any_started {
+            self.music.started = true;
+            self.music.clock = 0.0;
+        }
     }
 
     pub fn stop_music(&mut self) {
         if !self.music.started {
+            self.music.beat_pulse = 0.0;
             return;
         }
-        for layer in [&self.music.bass, &self.music.drums, &self.music.lead] {
+        for layer in [
+            &self.music.bass,
+            &self.music.drums,
+            &self.music.lead,
+            &self.music.muffled,
+        ] {
             if let Some(snd) = layer {
                 stop_sound(snd);
             }
@@ -203,61 +262,83 @@ impl AudioBank {
         self.music.bass_vol = 0.0;
         self.music.drums_vol = 0.0;
         self.music.lead_vol = 0.0;
+        self.music.muffled_vol = 0.0;
+        self.music.beat_pulse = 0.0;
     }
 
-    /// Адаптивное сведение слоёв синтвейва в зависимости от активности, комбо, скорости и Slow-Mo.
+    /// Адаптивное сведение 3 сухих слоёв синтвейва и приглушённого low-pass микса (пауза / выбор перка / Slow-Mo).
     pub fn update_music(
         &mut self,
         dt: f32,
         is_playing: bool,
-        is_paused: bool,
+        is_muffled: bool,
         combo_heat: f32,
         speed_norm: f32,
         slowmo: f32,
     ) {
-        if self.muted || !self.music_enabled {
+        if self.muted || !self.music_enabled || self.music_volume <= 0.001 {
             if self.music.started {
                 self.stop_music();
             }
+            self.music.beat_pulse = 0.0;
             return;
         }
         if !self.music.started {
+            self.music.beat_pulse = 0.0;
             return;
         }
 
-        let duck = if is_paused {
-            0.22
-        } else if !is_playing {
-            0.35
-        } else {
-            1.0 - slowmo * 0.58
-        };
+        self.music.clock = (self.music.clock + dt).rem_euclid(MUSIC_LOOP_DUR);
+        let beat_phase = self.music.clock % BEAT_DUR;
+        let raw_kick = (-beat_phase * 10.5).exp();
 
-        let target_bass = 0.16 * duck;
+        // Плавный кроссфейд между сухим и low-pass приглушённым миксом
+        let muffle_ratio = if is_muffled {
+            0.94
+        } else if !is_playing {
+            0.68
+        } else {
+            (slowmo * 0.84).clamp(0.0, 0.88)
+        };
+        let dry_mix = 1.0 - muffle_ratio;
+        let master = self.music_volume;
+
+        let target_bass = 0.17 * dry_mix * master;
         let target_drums = if is_playing {
-            (0.06 + speed_norm * 0.10 + combo_heat * 0.08) * duck
+            (0.07 + speed_norm * 0.10 + combo_heat * 0.08) * dry_mix * master
         } else {
             0.0
         };
         let target_lead = if is_playing {
-            (combo_heat * 0.14 + (speed_norm - 0.35).max(0.0) * 0.08) * duck
+            (combo_heat * 0.14 + (speed_norm - 0.32).max(0.0) * 0.08) * dry_mix * master
         } else {
             0.0
         };
+        let target_muffled = (if is_playing { 0.24 } else { 0.17 }) * muffle_ratio * master;
 
-        let blend = 1.0 - (-dt * 4.2).exp();
+        let blend = 1.0 - (-dt * 5.2).exp();
         self.music.bass_vol += (target_bass - self.music.bass_vol) * blend;
         self.music.drums_vol += (target_drums - self.music.drums_vol) * blend;
         self.music.lead_vol += (target_lead - self.music.lead_vol) * blend;
+        self.music.muffled_vol += (target_muffled - self.music.muffled_vol) * blend;
+
+        // Пульсация визуала пропорциональна присутствию ударного/басового микса
+        let energy_scale = ((self.music.drums_vol * 2.8 + self.music.bass_vol * 1.8)
+            / master.max(0.05))
+        .clamp(0.18, 1.0);
+        self.music.beat_pulse = raw_kick * energy_scale * (1.0 - muffle_ratio * 0.65);
 
         if let Some(snd) = &self.music.bass {
-            set_sound_volume(snd, self.music.bass_vol.clamp(0.0, 0.35));
+            set_sound_volume(snd, self.music.bass_vol.clamp(0.0, 0.40));
         }
         if let Some(snd) = &self.music.drums {
-            set_sound_volume(snd, self.music.drums_vol.clamp(0.0, 0.35));
+            set_sound_volume(snd, self.music.drums_vol.clamp(0.0, 0.40));
         }
         if let Some(snd) = &self.music.lead {
-            set_sound_volume(snd, self.music.lead_vol.clamp(0.0, 0.35));
+            set_sound_volume(snd, self.music.lead_vol.clamp(0.0, 0.40));
+        }
+        if let Some(snd) = &self.music.muffled {
+            set_sound_volume(snd, self.music.muffled_vol.clamp(0.0, 0.40));
         }
     }
 }
@@ -497,6 +578,116 @@ fn synth_perk_samples(sr: u32) -> Vec<f32> {
     out
 }
 
+/// Яркий переливчатый аккорд для редких перков и синергий.
+fn synth_synergy_samples(sr: u32) -> Vec<f32> {
+    let notes = [523.25f32, 659.25, 783.99, 987.77, 1318.51, 1567.98];
+    let step = 0.05;
+    let total = (sr as f32 * (step * notes.len() as f32 + 0.42)) as usize;
+    let mut out = vec![0.0f32; total];
+    for (idx, &freq) in notes.iter().enumerate() {
+        let start = (idx as f32 * step * sr as f32) as usize;
+        let len = (0.38 * sr as f32) as usize;
+        for j in 0..len {
+            let pos = start + j;
+            if pos >= total {
+                break;
+            }
+            let t = j as f32 / sr as f32;
+            let env = (-t * 6.0).exp() * (t / 0.008).min(1.0);
+            let s = (TAU * freq * t).sin() * 0.55
+                + (TAU * freq * 1.5 * t).sin() * 0.25
+                + (TAU * freq * 2.0 * t).sin() * 0.18;
+            out[pos] += s * env * 0.34;
+        }
+    }
+    for s in &mut out {
+        *s = soft_clip(*s);
+    }
+    out
+}
+
+/// Короткий искровой щелчок Near-Miss при опасном проходе вплотную к препятствию.
+fn synth_near_miss_samples(sr: u32) -> Vec<f32> {
+    let dur = 0.085;
+    let n = (sr as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0f32;
+    let mut lfsr: u32 = 0x7713;
+    for i in 0..n {
+        let t = i as f32 / sr as f32;
+        let prog = t / dur;
+        let bit = (lfsr ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+        lfsr = (lfsr >> 1) | (bit << 15);
+        let noise = ((lfsr & 0xFF) as f32 / 127.5) - 1.0;
+
+        let freq = 1480.0 + prog * 1350.0;
+        phase += TAU * freq / sr as f32;
+        let env = (-t * 36.0).exp() * (t / 0.002).min(1.0);
+        let sig = phase.sin() * 0.55 + (phase * 1.5).sin() * 0.25 + noise * 0.30;
+        out.push(soft_clip(sig * env * 0.45));
+    }
+    out
+}
+
+/// Резкий плазменный импульс включения лазера.
+fn synth_laser_on_samples(sr: u32) -> Vec<f32> {
+    let dur = 0.18;
+    let n = (sr as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0f32;
+    let mut lfsr: u32 = 0x4F2A;
+    for i in 0..n {
+        let t = i as f32 / sr as f32;
+        let prog = t / dur;
+        let bit = (lfsr ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+        lfsr = (lfsr >> 1) | (bit << 15);
+        let noise = ((lfsr & 0xFF) as f32 / 127.5) - 1.0;
+
+        let freq = 180.0 + (1.0 - prog).powf(2.0) * 1100.0;
+        phase += TAU * freq / sr as f32;
+        let env = (1.0 - prog).powf(1.3) * (t / 0.004).min(1.0);
+        let buzz = (phase.sin() * 0.65 + (phase * 3.0).sin() * 0.25) + noise * 0.22;
+        out.push(soft_clip(buzz * env * 0.44));
+    }
+    out
+}
+
+/// Мягкое затухание при выключении лазера.
+fn synth_laser_off_samples(sr: u32) -> Vec<f32> {
+    let dur = 0.15;
+    let n = (sr as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / sr as f32;
+        let prog = t / dur;
+        let freq = 520.0 * (1.0 - prog * 0.72);
+        phase += TAU * freq / sr as f32;
+        let env = (1.0 - prog).powf(1.6) * (t / 0.005).min(1.0);
+        out.push((phase.sin() * 0.7 + (phase * 0.5).sin() * 0.3) * env * 0.30);
+    }
+    out
+}
+
+/// Ускоряющий свип при проезде по буст-плитке.
+fn synth_boost_pad_samples(sr: u32) -> Vec<f32> {
+    let dur = 0.14;
+    let n = (sr as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / sr as f32;
+        let prog = t / dur;
+        let freq = 340.0 + prog * prog * 980.0;
+        phase += TAU * freq / sr as f32;
+        let env = (1.0 - prog).powf(1.1) * (t / 0.005).min(1.0);
+        out.push(soft_clip(
+            (phase.sin() * 0.68 + (phase * 2.0).sin() * 0.24) * env * 0.42,
+        ));
+    }
+    out
+}
+
 fn synth_laser_warn_samples(sr: u32) -> Vec<f32> {
     let dur = 0.16;
     let n = (sr as f32 * dur) as usize;
@@ -560,16 +751,45 @@ fn synth_win_samples(sr: u32) -> Vec<f32> {
     out
 }
 
-/// Процедурный синтез 3 синхронных бесшовных стерео-дорожек синтвейва (120 BPM, 4 такта = 8.0с).
-/// Плавные attack/release-огибающие и фазовый интегратор гарантируют отсутствие щелчков и клиппинга.
-fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let dur = 8.0f32;
-    let total = (sr as f32 * dur) as usize;
-    let step_dur = 0.125f32; // 1/16 нота при 120 BPM (64 шага за 8с)
-    let eighth_dur = 0.25f32; // 1/8 нота при 120 BPM (32 шага за 8с)
-    let beat_dur = 0.5f32; // 1/4 нота при 120 BPM (16 долей за 8с)
+/// Двухкаскадный бесшовный low-pass фильтр (~380 Гц) для «подводного» микса в паузе/Slow-Mo.
+fn apply_seamless_lowpass(sr: u32, input: &[(f32, f32)], cutoff_hz: f32) -> Vec<(f32, f32)> {
+    let dt = 1.0 / sr as f32;
+    let rc = 1.0 / (TAU * cutoff_hz);
+    let alpha = dt / (rc + dt);
 
-    let chords: [f32; 4] = [110.0, 87.31, 130.81, 98.0]; // A2, F2, C3, G2
+    let mut l1 = 0.0f32;
+    let mut r1 = 0.0f32;
+    let mut l2 = 0.0f32;
+    let mut r2 = 0.0f32;
+
+    // Прогреваем фильтр на хвосте лупа, чтобы на границе 8с -> 0с не было скачка фазы/уровня
+    let warmup = (sr as usize / 4).min(input.len());
+    for &(xl, xr) in &input[input.len() - warmup..] {
+        l1 += alpha * (xl - l1);
+        r1 += alpha * (xr - r1);
+        l2 += alpha * (l1 - l2);
+        r2 += alpha * (r1 - r2);
+    }
+
+    let mut out = Vec::with_capacity(input.len());
+    for &(xl, xr) in input {
+        l1 += alpha * (xl - l1);
+        r1 += alpha * (xr - r1);
+        l2 += alpha * (l1 - l2);
+        r2 += alpha * (r1 - r2);
+        out.push((soft_clip(l2 * 1.35), soft_clip(r2 * 1.35)));
+    }
+    out
+}
+
+/// Процедурный синтез 3 сухих и 1 приглушённой (low-pass) бесшовных стерео-дорожек синтвейва (120 BPM, 8.0с).
+fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    let total = (sr as f32 * MUSIC_LOOP_DUR) as usize;
+    let step_dur = 0.125f32;
+    let eighth_dur = 0.25f32;
+    let beat_dur = BEAT_DUR;
+
+    let chords: [f32; 4] = [110.0, 87.31, 130.81, 98.0];
     let lead_seq: [[f32; 8]; 4] = [
         [440.0, 523.25, 659.25, 523.25, 783.99, 659.25, 523.25, 440.0],
         [349.23, 440.0, 523.25, 440.0, 659.25, 523.25, 440.0, 349.23],
@@ -582,6 +802,7 @@ fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let mut bass_st = Vec::with_capacity(total);
     let mut drums_st = Vec::with_capacity(total);
     let mut lead_st = Vec::with_capacity(total);
+    let mut full_mix = Vec::with_capacity(total);
 
     let mut bass_ph = 0.0f32;
     let mut bass_sub_ph = 0.0f32;
@@ -599,7 +820,6 @@ fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let step16 = ((t / step_dur) as usize).min(63);
         let bar = (step16 / 16).min(3);
 
-        // 1. Бас-арпеджио с чистым сбросом фазы в нуле огибающей
         if step16 != prev_step16 {
             bass_ph = 0.0;
             bass_sub_ph = 0.0;
@@ -616,9 +836,9 @@ fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
             (-in_step * 18.0).exp() * (in_step / 0.004).min(1.0) * (rem_step / 0.006).min(1.0);
         let b_sig = soft_clip((saw * 0.32 + (bass_sub_ph * TAU).sin() * 0.55) * env_b * 0.65);
         let b_width = (t * 0.5 * TAU).sin() * 0.06;
-        bass_st.push((b_sig * (1.0 - b_width), b_sig * (1.0 + b_width)));
+        let b_pair = (b_sig * (1.0 - b_width), b_sig * (1.0 + b_width));
+        bass_st.push(b_pair);
 
-        // 2. Ударные (фазовый интегратор бочки + мягкий лимитер)
         let bit = (lfsr ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
         lfsr = (lfsr >> 1) | (bit << 15);
         let noise = ((lfsr & 0xFF) as f32 / 127.5) - 1.0;
@@ -653,11 +873,12 @@ fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
             * (rem_eighth / 0.004).min(1.0)
             * 0.18;
 
-        let d_l = soft_clip((kick + snare * 0.92 + hat * 1.15) * 0.85);
-        let d_r = soft_clip((kick + snare * 1.08 + hat * 0.85) * 0.85);
-        drums_st.push((d_l, d_r));
+        let d_pair = (
+            soft_clip((kick + snare * 0.92 + hat * 1.15) * 0.85),
+            soft_clip((kick + snare * 1.08 + hat * 0.85) * 0.85),
+        );
+        drums_st.push(d_pair);
 
-        // 3. Неоновый лид-арпеджиатор со стерео-детюном и бесшовным затуханием
         if step8 != prev_step8 {
             lead_ph_l = 0.0;
             lead_ph_r = 0.0;
@@ -668,16 +889,24 @@ fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         lead_ph_r += TAU * (l_freq * 1.003) / sr as f32;
         let env_l =
             (-in_eighth * 9.5).exp() * (in_eighth / 0.008).min(1.0) * (rem_eighth / 0.008).min(1.0);
-        let l_l =
-            soft_clip((lead_ph_l.sin() * 0.65 + (lead_ph_l * 2.0).sin() * 0.2) * env_l * 0.55);
-        let l_r =
-            soft_clip((lead_ph_r.sin() * 0.65 + (lead_ph_r * 2.0).sin() * 0.2) * env_l * 0.55);
-        lead_st.push((l_l, l_r));
+        let l_pair = (
+            soft_clip((lead_ph_l.sin() * 0.65 + (lead_ph_l * 2.0).sin() * 0.2) * env_l * 0.55),
+            soft_clip((lead_ph_r.sin() * 0.65 + (lead_ph_r * 2.0).sin() * 0.2) * env_l * 0.55),
+        );
+        lead_st.push(l_pair);
+
+        full_mix.push((
+            b_pair.0 * 0.62 + d_pair.0 * 0.40 + l_pair.0 * 0.34,
+            b_pair.1 * 0.62 + d_pair.1 * 0.40 + l_pair.1 * 0.34,
+        ));
     }
+
+    let muffled_st = apply_seamless_lowpass(sr, &full_mix, 360.0);
 
     (
         encode_wav_stereo_pairs_i16(sr, &bass_st),
         encode_wav_stereo_pairs_i16(sr, &drums_st),
         encode_wav_stereo_pairs_i16(sr, &lead_st),
+        encode_wav_stereo_pairs_i16(sr, &muffled_st),
     )
 }

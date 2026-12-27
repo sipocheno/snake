@@ -343,7 +343,14 @@ impl PostFx {
         clear_background(bg);
     }
 
-    pub fn end_and_present(&self, mode: PostFxMode, time: f32, shake: f32, slowmo: f32) {
+    pub fn end_and_present(
+        &self,
+        mode: PostFxMode,
+        time: f32,
+        shake: f32,
+        slowmo: f32,
+        bloom_scale: f32,
+    ) {
         let Some(shaders) = &self.shaders else {
             return;
         };
@@ -351,11 +358,12 @@ impl PostFx {
             return;
         }
 
-        let (bloom_intensity, scatter, crt) = match mode {
+        let (base_bloom, scatter, crt) = match mode {
             PostFxMode::Bloom => (1.05f32, 0.68f32, 0.0f32),
             PostFxMode::CrtBloom => (1.25f32, 0.72f32, 1.0f32),
             PostFxMode::Off => return,
         };
+        let bloom_intensity = (base_bloom * bloom_scale.clamp(0.0, 1.6)).max(0.0);
 
         shaders.prefilter.set_uniform(
             "u_texel_size",
@@ -437,7 +445,6 @@ impl PostFx {
         self.last_mode_active && self.shaders.is_some()
     }
 
-    /// Миниатюры пирамиды Dual Kawase Bloom для F2 Debug-оверлея.
     pub fn debug_mip_textures(&self) -> Vec<(&Texture2D, u32, u32)> {
         self.down_mips
             .iter()
