@@ -4,6 +4,8 @@ use macroquad::prelude::*;
 
 use crate::types::lerp_color;
 
+const MAX_PARTICLES: usize = 512;
+
 pub struct Particle {
     pub pos: Vec2,
     pub vel: Vec2,
@@ -42,6 +44,12 @@ pub struct FxSystem {
     rng: fastrand::Rng,
 }
 
+impl Default for FxSystem {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FxSystem {
     pub fn new() -> Self {
         Self {
@@ -60,7 +68,8 @@ impl FxSystem {
     }
 
     pub fn spawn_burst(&mut self, pos: Vec2, count: usize, color: Color, max_speed: f32) {
-        for _ in 0..count {
+        let room = MAX_PARTICLES.saturating_sub(self.particles.len());
+        for _ in 0..count.min(room) {
             let angle = self.rand_range(0.0, TAU);
             let speed = self.rand_range(0.6, max_speed);
             let life = self.rand_range(0.28, 0.62);
@@ -78,6 +87,9 @@ impl FxSystem {
     }
 
     pub fn spawn_trail(&mut self, pos: Vec2, color: Color) {
+        if self.particles.len() >= MAX_PARTICLES {
+            return;
+        }
         let ox = self.rand_range(-0.18, 0.18);
         let oy = self.rand_range(-0.18, 0.18);
         let vx = self.rand_range(-0.9, 0.9);

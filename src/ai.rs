@@ -4,8 +4,8 @@ use std::collections::{BinaryHeap, VecDeque};
 use crate::map::GameMap;
 use crate::rng::DetRng;
 use crate::types::{
-    AiStrategy, Direction, GRID_HEIGHT, GRID_WIDTH, Point, TOTAL_CELLS, WallMode,
-    is_cardinal_adjacent, manhattan_dist,
+    AiStrategy, Direction, GRID_HEIGHT, GRID_WIDTH, PerkKind, Point, RogueliteMods, TOTAL_CELLS,
+    WallMode, is_cardinal_adjacent, manhattan_dist,
 };
 
 pub struct AiQuery<'a> {
@@ -13,6 +13,7 @@ pub struct AiQuery<'a> {
     pub current_dir: Direction,
     pub other_snake: Option<&'a VecDeque<Point>>,
     pub other_dir: Option<Direction>,
+    pub other_phase_timer: f32,
     pub map: &'a GameMap,
     pub food: Option<Point>,
     pub bonus: Option<Point>,
@@ -74,6 +75,41 @@ impl Autopilot {
         // Начальная мягкая мутация цикла для разнообразия траектории
         ap.mutate_cycle_safe(None, rng, 18);
         ap
+    }
+
+    /// Детерминированная оценка перков для автопилота в Roguelite (вместо случайного выбора).
+    pub fn choose_roguelite_perk(
+        offered: &[PerkKind; 3],
+        snake_len: usize,
+        map: &GameMap,
+        roguelite: &RogueliteMods,
+    ) -> usize {
+        let open = map.open_cells_total();
+        let mut best_idx = 0usize;
+        let mut best_score = i32::MIN;
+
+        for (i, &perk) in offered.iter().enumerate() {
+            let score = match perk {
+                PerkKind::ComboExtender => 38 - if roguelite.speed_mult > 1.4 { 12 } else { 0 },
+                PerkKind::OverclockScore => 34 - if roguelite.speed_mult > 1.3 { 16 } else { 0 },
+                PerkKind::PhaseMaster => {
+                    32 + if map.has_features() { 14 } else { 0 }
+                        + if map.lasers.is_empty() { 0 } else { 10 }
+                }
+                PerkKind::PowerSurge => 24 - if open < 300 { 18 } else { 0 },
+                PerkKind::LaserGrid => 18 - (map.lasers.len() as i32) * 14,
+                PerkKind::ArenaCompression => {
+                    let trim_bonus = if snake_len > 22 { 22 } else { 0 };
+                    let shrink_pen = map.shrink_rings * 24 + if open < 260 { 25 } else { 0 };
+                    14 + trim_bonus - shrink_pen
+                }
+            };
+            if score > best_score {
+                best_score = score;
+                best_idx = i;
+            }
+        }
+        best_idx
     }
 
     /// Локальная 2-opt перестройка гамильтонова цикла (сохраняет единый цикл и порядок тела змейки).
@@ -144,7 +180,8 @@ impl Autopilot {
         let Some(&head) = q.snake.front() else {
             return;
         };
-        let blocked = build_blocked_mask(q, true, false, false);
+        let eff_wall = effective_wall_mode(q.wall_mode, q.phase_timer);
+        let blocked = build_blocked_mask(q, true, q.phase_timer > 0.0, false);
         let mut queue = VecDeque::with_capacity(TOTAL_CELLS);
         self.last_heatmap[head.to_index()] = 1;
         queue.push_back(head);
@@ -152,7 +189,10 @@ impl Autopilot {
         while let Some(curr) = queue.pop_front() {
             let d = self.last_heatmap[curr.to_index()];
             for dir in Direction::ALL {
-                let Some((next, _)) = q.map.step(curr, dir, q.wall_mode) else {
+                if curr == head && dir.is_opposite(q.current_dir) {
+                    continue;
+                }
+                let Some((next, _)) = q.map.step(curr, dir, eff_wall) else {
                     continue;
                 };
                 let ni = next.to_index();
@@ -165,18 +205,18 @@ impl Autopilot {
     }
 
     fn choose_direction_inner(&self, q: &AiQuery<'_>) -> Option<Direction> {
-        let primary_target = q.bonus.or(q.food)?;
+        let primary_target = q.bonus.or(q.food);
 
         match q.strategy {
             AiStrategy::Hamiltonian => {
-                if q.other_snake.is_none()
+                if let Some(target) = primary_target
+                    && q.other_snake.is_none()
                     && !q.map.has_features()
                     && q.phase_timer <= 0.0
                     && is_cycle_ordered_with(&self.cycle_index, q.snake)
+                    && let Some(dir) = self.hamiltonian_shortcut(q, target)
                 {
-                    if let Some(dir) = self.hamiltonian_shortcut(q, primary_target) {
-                        return Some(dir);
-                    }
+                    return Some(dir);
                 }
                 self.tactical_search(q, false)
             }
@@ -193,29 +233,34 @@ impl Autopilot {
         let mut sim = q.snake.clone();
         let mut dir = q.current_dir;
         let mut last_portal = q.last_portal_id;
+        let mut phase_left = q.phase_timer;
         let mut path = Vec::with_capacity(max_steps);
-        let mut seen_heads = [0u8; TOTAL_CELLS];
+        let mut seen_dir_mask = [0u8; TOTAL_CELLS];
 
         for _ in 0..max_steps {
             let Some(&head) = sim.front() else {
                 break;
             };
-            seen_heads[head.to_index()] = seen_heads[head.to_index()].saturating_add(1);
-            if seen_heads[head.to_index()] > 2 {
+            let dir_bit = 1u8 << dir_to_bit(dir);
+            let h_idx = head.to_index();
+            if (seen_dir_mask[h_idx] & dir_bit) != 0 {
                 break;
             }
+            seen_dir_mask[h_idx] |= dir_bit;
 
             let step_query = AiQuery {
                 snake: &sim,
                 current_dir: dir,
                 other_snake: q.other_snake,
                 other_dir: q.other_dir,
+                other_phase_timer: (q.other_phase_timer - path.len() as f32 * q.tick_duration)
+                    .max(0.0),
                 map: q.map,
                 food: q.food,
                 bonus: q.bonus,
                 powerup: q.powerup,
                 wall_mode: q.wall_mode,
-                phase_timer: q.phase_timer,
+                phase_timer: phase_left,
                 tick_duration: q.tick_duration,
                 strategy: q.strategy,
                 last_portal_id: last_portal,
@@ -223,7 +268,7 @@ impl Autopilot {
             let Some(next_dir) = self.choose_direction_inner(&step_query) else {
                 break;
             };
-            let eff_wall = effective_wall_mode(q.wall_mode, q.phase_timer);
+            let eff_wall = effective_wall_mode(q.wall_mode, phase_left);
             let Some((next, used_portal)) = q.map.step(head, next_dir, eff_wall) else {
                 break;
             };
@@ -231,6 +276,7 @@ impl Autopilot {
             path.push(next);
             dir = next_dir;
             last_portal = used_portal;
+            phase_left = (phase_left - q.tick_duration).max(0.0);
 
             if next == goal || q.powerup == Some(next) {
                 break;
@@ -335,37 +381,33 @@ impl Autopilot {
         if let Some(f) = q.food {
             targets.push(f);
         }
-        if let Some(p) = q.powerup {
-            if !targets.contains(&p) {
-                targets.push(p);
-            }
+        if let Some(p) = q.powerup
+            && !targets.contains(&p)
+        {
+            targets.push(p);
         }
 
         // В режиме Voronoi + VsAi оцениваем ходы через баланс территории и дистанции к цели
-        if voronoi_mode && q.other_snake.is_some() {
-            if let Some(dir) = self.voronoi_move(q, targets.first().copied()) {
-                return Some(dir);
-            }
+        if voronoi_mode
+            && q.other_snake.is_some()
+            && let Some(dir) = self.voronoi_move(q, targets.first().copied())
+        {
+            return Some(dir);
         }
 
         // 1. Поиск кратчайшего безопасного пути A* (с учётом порталов, лазеров и запрета разворота на 180°)
         for target in &targets {
-            if let Some(path) = astar_path_map(head, *target, q, true, can_phase_walls, true) {
-                if let Some(&first_step) = path.first() {
-                    if let Some(dir) =
-                        direction_to_map(head, first_step, q.current_dir, q.map, eff_wall)
-                    {
-                        let portal_pingpong = q.last_portal_id.is_some()
-                            && q.map
-                                .step(head, dir, eff_wall)
-                                .is_some_and(|(_, pid)| pid == q.last_portal_id);
-                        if !portal_pingpong
-                            && !is_risky_head_on(first_step, q)
-                            && is_path_safe(&path, dir, q)
-                        {
-                            return Some(dir);
-                        }
-                    }
+            if let Some(path) = astar_path_map(head, *target, q, true, can_phase_walls, true)
+                && let Some(&first_step) = path.first()
+                && let Some(dir) =
+                    direction_to_map(head, first_step, q.current_dir, q.map, eff_wall)
+            {
+                let portal_pingpong = q.last_portal_id.is_some()
+                    && q.map
+                        .step(head, dir, eff_wall)
+                        .is_some_and(|(_, pid)| pid == q.last_portal_id);
+                if !portal_pingpong && !is_risky_head_on(first_step, q) && is_path_safe(&path, q) {
+                    return Some(dir);
                 }
             }
         }
@@ -398,6 +440,7 @@ impl Autopilot {
                 current_dir: dir,
                 other_snake: q.other_snake,
                 other_dir: q.other_dir,
+                other_phase_timer: (q.other_phase_timer - q.tick_duration).max(0.0),
                 map: q.map,
                 food: q.food,
                 bonus: q.bonus,
@@ -469,6 +512,7 @@ impl Autopilot {
                 current_dir: dir,
                 other_snake: q.other_snake,
                 other_dir: q.other_dir,
+                other_phase_timer: (q.other_phase_timer - q.tick_duration).max(0.0),
                 map: q.map,
                 food: q.food,
                 bonus: q.bonus,
@@ -494,7 +538,11 @@ impl Autopilot {
                     -portal_aware_dist(next, t, q.map, eff_wall) * 5
                 }
             });
-            let hazard_pen = if q.map.is_warning_laser(next) { -80 } else { 0 };
+            let hazard_pen = if q.map.is_warning_laser(next) || q.map.is_solid(next) {
+                -80
+            } else {
+                0
+            };
             let pingpong_pen = if used_portal.is_some() && used_portal == q.last_portal_id {
                 -60
             } else {
@@ -516,6 +564,15 @@ impl Autopilot {
     }
 }
 
+const fn dir_to_bit(dir: Direction) -> u8 {
+    match dir {
+        Direction::Up => 0,
+        Direction::Down => 1,
+        Direction::Left => 2,
+        Direction::Right => 3,
+    }
+}
+
 fn effective_wall_mode(wall_mode: WallMode, phase_timer: f32) -> WallMode {
     if phase_timer > 0.0 {
         WallMode::Portal
@@ -532,13 +589,15 @@ fn is_fatal_move(next: Point, will_eat: bool, q: &AiQuery<'_>) -> bool {
     if !phasing && collides_with_self(q.snake, next, will_eat) {
         return true;
     }
-    if !phasing {
-        if let Some(other) = q.other_snake {
-            // Хвост соперника освободится, если он не ест, но консервативно избегаем всех сегментов кроме самого кончика
-            let check = other.len().saturating_sub(1).max(1);
-            if other.iter().take(check).any(|&seg| seg == next) {
-                return true;
-            }
+    if !phasing
+        && q.other_phase_timer <= 0.0
+        && let Some(other) = q.other_snake
+        && other.contains(&next)
+    {
+        // Допускаем лобовую атаку на голову соперника только если мы строго длиннее
+        let winning_head_on = other.front() == Some(&next) && q.snake.len() > other.len();
+        if !winning_head_on {
+            return true;
         }
     }
     false
@@ -546,7 +605,7 @@ fn is_fatal_move(next: Point, will_eat: bool, q: &AiQuery<'_>) -> bool {
 
 /// Учитывает реальное направление соперника (он не может развернуться на 180°).
 fn is_risky_head_on(next: Point, q: &AiQuery<'_>) -> bool {
-    if q.phase_timer > 0.0 {
+    if q.phase_timer > 0.0 || q.other_phase_timer > 0.0 {
         return false;
     }
     let Some(other) = q.other_snake else {
@@ -566,26 +625,34 @@ fn is_risky_head_on(next: Point, q: &AiQuery<'_>) -> bool {
     })
 }
 
-fn is_path_safe(path: &[Point], first_dir: Direction, q: &AiQuery<'_>) -> bool {
+fn is_path_safe(path: &[Point], q: &AiQuery<'_>) -> bool {
     let mut sim = q.snake.clone();
-    let mut dir = first_dir;
+    let mut dir = q.current_dir;
+    let mut phase_left = q.phase_timer;
+
     for &p in path {
-        if let Some(&prev) = sim.front() {
-            if let Some(d) = direction_to_map(
+        if let Some(&prev) = sim.front()
+            && let Some(d) = direction_to_map(
                 prev,
                 p,
                 dir,
                 q.map,
-                effective_wall_mode(q.wall_mode, q.phase_timer),
-            ) {
-                dir = d;
-            }
+                effective_wall_mode(q.wall_mode, phase_left),
+            )
+        {
+            dir = d;
         }
         let grows = q.food == Some(p) || q.bonus == Some(p);
         sim.push_front(p);
         if !grows {
             sim.pop_back();
         }
+        phase_left = (phase_left - q.tick_duration).max(0.0);
+    }
+
+    // Если Phase заканчивается к концу маршрута, тело не должно оставаться внутри стены/лазера
+    if phase_left <= q.tick_duration * 2.0 && sim.iter().any(|&seg| q.map.is_solid(seg)) {
+        return false;
     }
 
     if sim.len() >= q.map.open_cells_total() {
@@ -597,12 +664,13 @@ fn is_path_safe(path: &[Point], first_dir: Direction, q: &AiQuery<'_>) -> bool {
         current_dir: dir,
         other_snake: q.other_snake,
         other_dir: q.other_dir,
+        other_phase_timer: (q.other_phase_timer - path.len() as f32 * q.tick_duration).max(0.0),
         map: q.map,
         food: q.food,
         bonus: q.bonus,
         powerup: q.powerup,
         wall_mode: q.wall_mode,
-        phase_timer: (q.phase_timer - path.len() as f32 * q.tick_duration).max(0.0),
+        phase_timer: phase_left,
         tick_duration: q.tick_duration,
         strategy: q.strategy,
         last_portal_id: None,
@@ -625,12 +693,12 @@ fn build_blocked_mask(
     let mut blocked = [false; TOTAL_CELLS];
 
     if !allow_phase_walls {
-        for i in 0..TOTAL_CELLS {
+        for (i, slot) in blocked.iter_mut().enumerate() {
             if q.map.obstacles[i]
                 || q.map.active_lasers[i]
                 || (avoid_warning_lasers && q.map.warning_lasers[i])
             {
-                blocked[i] = true;
+                *slot = true;
             }
         }
     }
@@ -644,11 +712,12 @@ fn build_blocked_mask(
         blocked[seg.to_index()] = true;
     }
 
-    if q.phase_timer <= 0.0 {
-        if let Some(other) = q.other_snake {
-            for seg in other {
-                blocked[seg.to_index()] = true;
-            }
+    if q.phase_timer <= 0.0
+        && q.other_phase_timer <= 0.0
+        && let Some(other) = q.other_snake
+    {
+        for seg in other {
+            blocked[seg.to_index()] = true;
         }
     }
 
@@ -747,12 +816,28 @@ fn astar_path_map(
     None
 }
 
+/// Допустимая эвристика расстояния с учётом перелётов через 1 или 2 пары порталов.
 fn portal_aware_dist(a: Point, b: Point, map: &GameMap, wall_mode: WallMode) -> i32 {
     let mut best = manhattan_dist(a, b, wall_mode);
     for pair in &map.portals {
         let d1 = manhattan_dist(a, pair.a, wall_mode) + manhattan_dist(pair.b, b, wall_mode);
         let d2 = manhattan_dist(a, pair.b, wall_mode) + manhattan_dist(pair.a, b, wall_mode);
         best = best.min(d1).min(d2);
+    }
+    if map.portals.len() == 2 {
+        let p0 = map.portals[0];
+        let p1 = map.portals[1];
+        for (e0, x0) in [(p0.a, p0.b), (p0.b, p0.a)] {
+            for (e1, x1) in [(p1.a, p1.b), (p1.b, p1.a)] {
+                let d01 = manhattan_dist(a, e0, wall_mode)
+                    + manhattan_dist(x0, e1, wall_mode)
+                    + manhattan_dist(x1, b, wall_mode);
+                let d10 = manhattan_dist(a, e1, wall_mode)
+                    + manhattan_dist(x1, e0, wall_mode)
+                    + manhattan_dist(x0, b, wall_mode);
+                best = best.min(d01).min(d10);
+            }
+        }
     }
     best
 }
@@ -811,17 +896,37 @@ fn voronoi_advantage(q: &AiQuery<'_>) -> i32 {
         return 0;
     };
 
-    let blocked = build_blocked_mask(q, true, false, false);
-    let my_dist = bfs_distances(my_head, q.map, q.wall_mode, &blocked);
-    let other_dist = bfs_distances(other_head, q.map, q.wall_mode, &blocked);
+    let my_wall = effective_wall_mode(q.wall_mode, q.phase_timer);
+    let other_wall = effective_wall_mode(q.wall_mode, q.other_phase_timer);
+
+    let my_blocked = build_blocked_mask(q, true, q.phase_timer > 0.0, false);
+
+    // Симметричная маска препятствий для соперника (его хвост освобождается, наше тело блокирует)
+    let mut other_blocked = [false; TOTAL_CELLS];
+    if q.other_phase_timer <= 0.0 {
+        for (i, slot) in other_blocked.iter_mut().enumerate() {
+            if q.map.obstacles[i] || q.map.active_lasers[i] {
+                *slot = true;
+            }
+        }
+    }
+    for seg in other.iter().take(other.len().saturating_sub(1)) {
+        other_blocked[seg.to_index()] = true;
+    }
+    if q.other_phase_timer <= 0.0 && q.phase_timer <= 0.0 {
+        for seg in q.snake {
+            other_blocked[seg.to_index()] = true;
+        }
+    }
+
+    let my_dist = bfs_distances(my_head, Some(q.current_dir), q.map, my_wall, &my_blocked);
+    let other_dist = bfs_distances(other_head, q.other_dir, q.map, other_wall, &other_blocked);
 
     let mut advantage = 0i32;
-    for i in 0..TOTAL_CELLS {
-        if blocked[i] {
+    for (&dm, &do_) in my_dist.iter().zip(other_dist.iter()) {
+        if dm == u16::MAX && do_ == u16::MAX {
             continue;
         }
-        let dm = my_dist[i];
-        let do_ = other_dist[i];
         if dm < do_ {
             advantage += 1;
         } else if do_ < dm {
@@ -833,6 +938,7 @@ fn voronoi_advantage(q: &AiQuery<'_>) -> i32 {
 
 fn bfs_distances(
     start: Point,
+    initial_dir: Option<Direction>,
     map: &GameMap,
     wall_mode: WallMode,
     blocked: &[bool; TOTAL_CELLS],
@@ -845,6 +951,9 @@ fn bfs_distances(
     while let Some(curr) = queue.pop_front() {
         let d = dist[curr.to_index()];
         for dir in Direction::ALL {
+            if curr == start && initial_dir.is_some_and(|id| dir.is_opposite(id)) {
+                continue;
+            }
             let Some((next, _)) = map.step(curr, dir, wall_mode) else {
                 continue;
             };
@@ -880,14 +989,24 @@ fn collides_with_self(snake: &VecDeque<Point>, next: Point, will_eat: bool) -> b
 }
 
 fn is_cycle_ordered_with(cycle_index: &[usize; TOTAL_CELLS], snake: &VecDeque<Point>) -> bool {
-    if snake.len() <= 2 {
+    if snake.len() <= 1 {
         return true;
     }
+    // Шаг вперёд по циклу от головы не должен вести обратно в шею (запрещённый разворот на 180°)
+    let head_idx = cycle_index[snake[0].to_index()];
+    let neck_idx = cycle_index[snake[1].to_index()];
+    if (head_idx + 1) % TOTAL_CELLS == neck_idx {
+        return false;
+    }
+    if snake.len() == 2 {
+        return true;
+    }
+
     let mut span = 0usize;
-    for i in 0..snake.len() - 1 {
-        let closer_to_head = cycle_index[snake[i].to_index()];
-        let closer_to_tail = cycle_index[snake[i + 1].to_index()];
-        span += cyclic_dist(closer_to_tail, closer_to_head);
+    for (closer_to_head, closer_to_tail) in snake.iter().zip(snake.iter().skip(1)) {
+        let h_i = cycle_index[closer_to_head.to_index()];
+        let t_i = cycle_index[closer_to_tail.to_index()];
+        span += cyclic_dist(t_i, h_i);
         if span >= TOTAL_CELLS {
             return false;
         }

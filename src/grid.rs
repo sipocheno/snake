@@ -27,6 +27,12 @@ pub struct SpringGrid {
     active: bool,
 }
 
+impl Default for SpringGrid {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SpringGrid {
     pub fn new() -> Self {
         let mut nodes = Vec::with_capacity(NODE_COUNT);

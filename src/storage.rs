@@ -71,19 +71,22 @@ impl SaveData {
         speed: SpeedPreset,
         wall_mode: WallMode,
         ai_enabled: bool,
+        lasers_enabled: bool,
     ) -> String {
         let ctrl = if ai_enabled && game_mode != GameMode::Local2P {
             "AI"
         } else {
             "MAN"
         };
+        let laser_suffix = if lasers_enabled { "|LAS" } else { "" };
         format!(
-            "{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}{}",
             game_mode.short_label(),
             map_mode.short_label(),
             speed.label(),
             wall_mode.short_label(),
-            ctrl
+            ctrl,
+            laser_suffix
         )
     }
 
@@ -122,21 +125,19 @@ impl SaveData {
         if score > self.best_score {
             self.best_score = score;
         }
-        if is_new_best {
-            if let Some(rep) = replay {
-                self.best_replays.insert(key.to_owned(), rep);
-                // Ограничиваем число хранимых реплеев, чтобы JSON не разрастался бесконечно
-                while self.best_replays.len() > 16 {
-                    if let Some(oldest_key) = self
-                        .best_replays
-                        .keys()
-                        .find(|k| k.as_str() != key)
-                        .cloned()
-                    {
-                        self.best_replays.remove(&oldest_key);
-                    } else {
-                        break;
-                    }
+        if is_new_best && let Some(rep) = replay {
+            self.best_replays.insert(key.to_owned(), rep);
+            // Ограничиваем число хранимых реплеев, чтобы JSON не разрастался бесконечно
+            while self.best_replays.len() > 16 {
+                if let Some(oldest_key) = self
+                    .best_replays
+                    .keys()
+                    .find(|k| k.as_str() != key)
+                    .cloned()
+                {
+                    self.best_replays.remove(&oldest_key);
+                } else {
+                    break;
                 }
             }
         }
@@ -172,10 +173,10 @@ impl SaveData {
 
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-                if !xdg.is_empty() {
-                    return PathBuf::from(xdg).join("neon_snake").join("save.json");
-                }
+            if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+                && !xdg.is_empty()
+            {
+                return PathBuf::from(xdg).join("neon_snake").join("save.json");
             }
             if let Some(home) = std::env::var_os("HOME") {
                 return PathBuf::from(home)
@@ -207,15 +208,13 @@ impl SaveData {
         {
             return data;
         }
-        if let Some(legacy) = Self::legacy_path() {
-            if legacy != primary {
-                if let Some(data) = std::fs::read_to_string(&legacy)
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
-                {
-                    return data;
-                }
-            }
+        if let Some(legacy) = Self::legacy_path()
+            && legacy != primary
+            && let Some(data) = std::fs::read_to_string(&legacy)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+        {
+            return data;
         }
         Self::default()
     }
@@ -233,22 +232,21 @@ impl SaveData {
 
     #[cfg(target_arch = "wasm32")]
     pub fn load() -> Self {
-        if let Ok(storage) = quad_storage::STORAGE.lock() {
-            if let Some(raw) = storage.get("neon_snake_save_v2") {
-                if let Ok(data) = serde_json::from_str::<Self>(&raw) {
-                    return data;
-                }
-            }
+        if let Ok(storage) = quad_storage::STORAGE.lock()
+            && let Some(raw) = storage.get("neon_snake_save_v2")
+            && let Ok(data) = serde_json::from_str::<Self>(&raw)
+        {
+            return data;
         }
         Self::default()
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn save(&self) {
-        if let Ok(json) = serde_json::to_string(self) {
-            if let Ok(mut storage) = quad_storage::STORAGE.lock() {
-                storage.set("neon_snake_save_v2", &json);
-            }
+        if let Ok(json) = serde_json::to_string(self)
+            && let Ok(mut storage) = quad_storage::STORAGE.lock()
+        {
+            storage.set("neon_snake_save_v2", &json);
         }
     }
 }

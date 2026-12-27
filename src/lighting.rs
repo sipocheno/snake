@@ -2,7 +2,7 @@ use macroquad::prelude::*;
 
 use crate::map::GameMap;
 use crate::theme::ThemePalette;
-use crate::types::{BoardLayout, GRID_HEIGHT, GRID_WIDTH};
+use crate::types::{BoardLayout, GRID_HEIGHT, GRID_WIDTH, TOTAL_CELLS};
 
 const SDF_SCALE: usize = 4;
 const SDF_W: usize = GRID_WIDTH as usize * SDF_SCALE;
@@ -155,12 +155,13 @@ pub struct Lighting2D {
     sdf_tex: Texture2D,
     has_obstacles: bool,
     synced_version: u64,
+    last_obstacles: [bool; TOTAL_CELLS],
     material: Option<Material>,
 }
 
 impl Lighting2D {
     pub fn new(map: &GameMap, map_version: u64) -> Self {
-        let (img, has_obstacles) = bake_sdf_image(map);
+        let (img, has_obstacles) = bake_sdf_image(&map.obstacles);
         let sdf_tex = Texture2D::from_image(&img);
         sdf_tex.set_filter(FilterMode::Linear);
         let material = compile_lighting_material();
@@ -168,17 +169,22 @@ impl Lighting2D {
             sdf_tex,
             has_obstacles,
             synced_version: map_version,
+            last_obstacles: map.obstacles,
             material,
         }
     }
 
-    /// Обновляет SDF-текстуру на месте (без утечек VRAM при перегенерации и переключении лазеров).
+    /// Обновляет SDF-текстуру на месте только при реальном изменении твёрдых препятствий
+    /// (активные лазеры являются источниками света, а не глухими теневыми блоками).
     pub fn sync_map(&mut self, map: &GameMap, map_version: u64) {
         if map_version != self.synced_version {
-            let (img, has_obs) = bake_sdf_image(map);
-            self.sdf_tex.update(&img);
-            self.has_obstacles = has_obs;
             self.synced_version = map_version;
+            if map.obstacles != self.last_obstacles {
+                let (img, has_obs) = bake_sdf_image(&map.obstacles);
+                self.sdf_tex.update(&img);
+                self.has_obstacles = has_obs;
+                self.last_obstacles = map.obstacles;
+            }
         }
     }
 
@@ -222,10 +228,9 @@ impl Lighting2D {
             "u_l0_col", "u_l1_col", "u_l2_col", "u_l3_col", "u_l4_col", "u_l5_col",
         ];
 
-        for i in 0..MAX_LIGHTS {
-            let l = lights[i];
-            mat.set_uniform(geom_names[i], vec4(l.pos.x, l.pos.y, l.radius, l.intensity));
-            mat.set_uniform(col_names[i], to_vec3(l.color));
+        for ((l, geom_name), col_name) in lights.iter().zip(geom_names).zip(col_names) {
+            mat.set_uniform(geom_name, vec4(l.pos.x, l.pos.y, l.radius, l.intensity));
+            mat.set_uniform(col_name, to_vec3(l.color));
         }
 
         gl_use_material(mat);
@@ -275,12 +280,12 @@ fn compile_lighting_material() -> Option<Material> {
     .ok()
 }
 
-fn bake_sdf_image(map: &GameMap) -> (Image, bool) {
+fn bake_sdf_image(obstacles: &[bool; TOTAL_CELLS]) -> (Image, bool) {
     let mut obs_centers: Vec<(f32, f32)> = Vec::new();
     for y in 0..GRID_HEIGHT {
         for x in 0..GRID_WIDTH {
             let idx = (y * GRID_WIDTH + x) as usize;
-            if map.obstacles[idx] || map.active_lasers[idx] {
+            if obstacles[idx] {
                 obs_centers.push((x as f32 + 0.5, y as f32 + 0.5));
             }
         }

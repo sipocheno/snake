@@ -30,10 +30,6 @@ impl DetRng {
         self.seed
     }
 
-    pub fn u64(&mut self) -> u64 {
-        self.inner.u64(..)
-    }
-
     pub fn usize(&mut self, range: Range<usize>) -> usize {
         if range.start >= range.end {
             return range.start;

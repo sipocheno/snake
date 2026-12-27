@@ -58,11 +58,17 @@ pub enum ReplayAction {
 
 pub fn menu_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, MenuAction)> {
     let cx = layout.origin_x + layout.board_w * 0.5;
-    let cy = layout.origin_y + layout.board_h * 0.5;
-    let btn_w = (layout.board_w * 0.78).min(460.0);
-    let row_h = (layout.board_h * 0.052).clamp(22.0, 31.0);
-    let gap = (layout.board_h * 0.011).clamp(4.0, 7.0);
-    let start_y = cy - (row_h + gap) * 4.4;
+    let btn_w = (layout.board_w * 0.80).clamp(150.0, 460.0);
+
+    // Строго вписываем все 10 строк (8 опций + ряд тумблеров + PLAY) в свободный диапазон ниже заголовка
+    let start_y = layout.origin_y + layout.board_h * 0.22;
+    let bottom_pad = (layout.board_h * 0.03).clamp(8.0, 18.0);
+    let avail_h = (layout.origin_y + layout.board_h - bottom_pad - start_y).max(150.0);
+
+    // Пропорция: 9 * row_h + 1.35 * row_h (PLAY) + 10.2 * gap = avail_h
+    let gap = (avail_h * 0.015).clamp(3.0, 7.0);
+    let row_h = ((avail_h - gap * 10.6) / 10.35).clamp(14.0, 31.0);
+    let play_h = (row_h * 1.35).clamp(20.0, 44.0);
 
     let rows = [
         MenuAction::Mode,
@@ -82,8 +88,9 @@ pub fn menu_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, MenuActio
     }
 
     // Нижняя тройка переключателей (SDF, FX, MUSIC)
-    let toggle_y = start_y + rows.len() as f32 * (row_h + gap) + 4.0;
-    let third_w = (btn_w - 12.0) / 3.0;
+    let toggle_y = start_y + rows.len() as f32 * (row_h + gap) + gap * 0.4;
+    let inner_gap = 6.0;
+    let third_w = (btn_w - inner_gap * 2.0) / 3.0;
     out.push((
         UiRect::new(cx - btn_w * 0.5, toggle_y, third_w, row_h),
         MenuAction::Lighting,
@@ -98,21 +105,17 @@ pub fn menu_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, MenuActio
     ));
 
     // Кнопка PLAY и опциональная WATCH REPLAY
-    let play_y = toggle_y + row_h + gap * 2.2;
-    let play_h = (row_h * 1.35).clamp(32.0, 46.0);
+    let play_y = toggle_y + row_h + gap * 1.6;
     if game.has_watchable_replay() {
-        let half = (btn_w - 10.0) * 0.5;
+        let half = (btn_w - 8.0) * 0.5;
+        let play_w = half * 1.15;
+        let rep_w = btn_w - play_w - 8.0;
         out.push((
-            UiRect::new(cx - btn_w * 0.5, play_y, half * 1.15, play_h),
+            UiRect::new(cx - btn_w * 0.5, play_y, play_w, play_h),
             MenuAction::Play,
         ));
         out.push((
-            UiRect::new(
-                cx - btn_w * 0.5 + half * 1.15 + 10.0,
-                play_y,
-                half * 0.85,
-                play_h,
-            ),
+            UiRect::new(cx - btn_w * 0.5 + play_w + 8.0, play_y, rep_w, play_h),
             MenuAction::WatchReplay,
         ));
     } else {
@@ -126,11 +129,11 @@ pub fn menu_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, MenuActio
 }
 
 pub fn perk_card_rects(layout: &BoardLayout) -> [UiRect; 3] {
-    let pad = (layout.board_w * 0.04).clamp(10.0, 22.0);
-    let gap = (layout.board_w * 0.025).clamp(8.0, 14.0);
-    let card_w = ((layout.board_w - pad * 2.0 - gap * 2.0) / 3.0).max(90.0);
-    let card_h = (layout.board_h * 0.44).clamp(160.0, 250.0);
-    let y = layout.origin_y + (layout.board_h - card_h) * 0.52;
+    let pad = (layout.board_w * 0.035).clamp(8.0, 20.0);
+    let gap = (layout.board_w * 0.022).clamp(6.0, 14.0);
+    let card_w = ((layout.board_w - pad * 2.0 - gap * 2.0) / 3.0).max(52.0);
+    let card_h = (layout.board_h * 0.44).clamp(130.0, 250.0);
+    let y = layout.origin_y + (layout.board_h - card_h) * 0.54;
 
     [
         UiRect::new(layout.origin_x + pad, y, card_w, card_h),
@@ -147,19 +150,17 @@ pub fn perk_card_rects(layout: &BoardLayout) -> [UiRect; 3] {
 pub fn pause_buttons(layout: &BoardLayout) -> [(UiRect, PauseAction); 3] {
     let cx = layout.origin_x + layout.board_w * 0.5;
     let cy = layout.origin_y + layout.board_h * 0.5;
-    let w = (layout.board_w * 0.46).clamp(160.0, 260.0);
-    let h = 36.0;
+    let w = (layout.board_w * 0.52).clamp(140.0, 260.0);
+    let h = (layout.board_h * 0.065).clamp(26.0, 38.0);
+    let step = h + 10.0;
     [
+        (UiRect::new(cx - w * 0.5, cy, w, h), PauseAction::Resume),
         (
-            UiRect::new(cx - w * 0.5, cy + 4.0, w, h),
-            PauseAction::Resume,
-        ),
-        (
-            UiRect::new(cx - w * 0.5, cy + 48.0, w, h),
+            UiRect::new(cx - w * 0.5, cy + step, w, h),
             PauseAction::Restart,
         ),
         (
-            UiRect::new(cx - w * 0.5, cy + 92.0, w, h),
+            UiRect::new(cx - w * 0.5, cy + step * 2.0, w, h),
             PauseAction::Menu,
         ),
     ]
@@ -167,10 +168,10 @@ pub fn pause_buttons(layout: &BoardLayout) -> [(UiRect, PauseAction); 3] {
 
 pub fn gameover_buttons(game: &Game, layout: &BoardLayout) -> Vec<(UiRect, GameOverAction)> {
     let cx = layout.origin_x + layout.board_w * 0.5;
-    let y = layout.origin_y + layout.board_h - 62.0;
+    let h = (layout.board_h * 0.065).clamp(26.0, 36.0);
+    let y = layout.origin_y + layout.board_h - h - 16.0;
     let total_w = (layout.board_w * 0.86).min(480.0);
-    let h = 36.0;
-    let gap = 10.0;
+    let gap = 8.0;
 
     if game.last_replay.is_some() {
         let bw = (total_w - gap * 2.0) / 3.0;
@@ -203,7 +204,7 @@ pub fn replay_controls(layout: &BoardLayout) -> ([(UiRect, ReplayAction); 5], Ui
     let timeline = UiRect::new(bar_x, bar_y, bar_w, 12.0);
 
     let btn_y = bar_y + 18.0;
-    let gap = 8.0;
+    let gap = 6.0;
     let bw = (bar_w - gap * 4.0) / 5.0;
     let bh = 28.0;
 
@@ -281,10 +282,10 @@ pub fn draw_game(game: &Game, audio: &AudioBank, lighting: &Lighting2D) {
         if game.ai_enabled && !game.player.ai_path.is_empty() {
             draw_ai_path(&game.player, &layout, pal.ai_head, time);
         }
-        if let Some(rival) = &game.rival {
-            if !rival.ai_path.is_empty() {
-                draw_ai_path(rival, &layout, pal.rival_head, time);
-            }
+        if let Some(rival) = &game.rival
+            && !rival.ai_path.is_empty()
+        {
+            draw_ai_path(rival, &layout, pal.rival_head, time);
         }
     }
 
@@ -402,8 +403,8 @@ pub fn draw_debug_overlay(game: &Game, lighting: &Lighting2D, postfx: &PostFx) {
     }
     let pal = &game.theme.active;
     let sw = screen_width();
-    let panel_w = (sw * 0.34).clamp(215.0, 285.0);
-    let panel_x = sw - panel_w - 10.0;
+    let panel_w = (sw * 0.36).clamp(242.0, 305.0).min((sw - 20.0).max(200.0));
+    let panel_x = (sw - panel_w - 10.0).max(10.0);
     let panel_y = 10.0;
     let panel_h = 338.0;
 
@@ -454,7 +455,7 @@ pub fn draw_debug_overlay(game: &Game, lighting: &Lighting2D, postfx: &PostFx) {
 
     // Миниатюра 2D SDF-карты
     y += 6.0;
-    draw_text("2D SDF OBSTACLE MAP (80x80)", x, y, 13.0, pal.hud_muted);
+    draw_text("2D SDF MAP (80x80)", x, y, 12.5, pal.hud_muted);
     y += 6.0;
     let sdf_sz = 76.0;
     draw_texture_ex(
@@ -471,10 +472,10 @@ pub fn draw_debug_overlay(game: &Game, lighting: &Lighting2D, postfx: &PostFx) {
 
     // Миниатюры пирамиды Dual Kawase Bloom
     let mip_x = x + sdf_sz + 10.0;
-    draw_text("BLOOM MIP PYRAMID", mip_x, y + 10.0, 13.0, pal.hud_muted);
+    draw_text("BLOOM MIPS", mip_x, y + 10.0, 12.5, pal.hud_muted);
     if postfx.is_bloom_active() {
         let mips = postfx.debug_mip_textures();
-        let thumb_w = ((panel_w - sdf_sz - 34.0) * 0.5).max(40.0);
+        let thumb_w = ((panel_w - sdf_sz - 34.0) * 0.5).max(38.0);
         let thumb_h = 34.0;
         for (i, (tex, mw, mh)) in mips.iter().take(4).enumerate() {
             let col = (i % 2) as f32;
@@ -501,9 +502,9 @@ pub fn draw_debug_overlay(game: &Game, lighting: &Lighting2D, postfx: &PostFx) {
             );
             draw_text(
                 &format!("M{i} {mw}x{mh}"),
-                tx + 2.0,
+                tx + 1.0,
                 ty + thumb_h + 10.0,
-                11.0,
+                10.5,
                 pal.hud_muted,
             );
         }
@@ -531,8 +532,7 @@ fn draw_board_debug_layer(game: &Game, layout: &BoardLayout, pal: &ThemePalette)
         1 => {
             // Визуализация текущего (мутирующего) гамильтонова цикла
             let order = &game.ai.cycle_order;
-            for i in 0..TOTAL_CELLS {
-                let a = order[i];
+            for (i, &a) in order.iter().enumerate() {
                 let b = order[(i + 1) % TOTAL_CELLS];
                 if is_cardinal_adjacent(a, b) {
                     let p1 = layout.grid_center(a.x as f32, a.y as f32);
@@ -617,10 +617,10 @@ fn draw_laser_barrier(layout: &BoardLayout, barrier: &LaserBarrier, color: Color
     let p2 = layout.grid_center(last.x as f32, last.y as f32);
 
     match barrier.state {
-        LaserState::Off { .. } => {
+        LaserState::Off => {
             draw_line(p1.x, p1.y, p2.x, p2.y, 1.0, with_alpha(color, 0.14));
         }
-        LaserState::Warning { progress, .. } => {
+        LaserState::Warning { progress } => {
             let blink = (time * (10.0 + progress * 18.0)).sin() * 0.5 + 0.5;
             let alpha = 0.25 + 0.55 * progress * (0.4 + 0.6 * blink);
             for &cell in &barrier.cells {
@@ -644,7 +644,7 @@ fn draw_laser_barrier(layout: &BoardLayout, barrier: &LaserBarrier, color: Color
                 with_alpha(color, alpha),
             );
         }
-        LaserState::Active { .. } => {
+        LaserState::Active => {
             let pulse = 0.88 + 0.12 * (time * 28.0).sin();
             draw_line(
                 p1.x,
@@ -765,7 +765,7 @@ fn collect_lights(
         .map
         .lasers
         .iter()
-        .find(|b| matches!(b.state, LaserState::Active { .. }))
+        .find(|b| matches!(b.state, LaserState::Active))
     {
         if let Some(&mid) = active_laser.cells.get(active_laser.cells.len() / 2) {
             lights[5] = Light2D {
@@ -1288,7 +1288,6 @@ fn draw_snake(
         capsules.push((p1, p2, r_neck, r_head, t_neck, 0.0));
         head_positions.push((p2, vec2(dx as f32, dy as f32)));
     } else if let Some((entry, exit, _)) = game.map.portal_entry_for_jump(neck, head) {
-        // Исправление бага #4: чистое разделение фаз входа (0..0.5) и выхода (0.5..1.0) из портала
         let p_neck = vec2(neck.x as f32, neck.y as f32);
         let p_entry = vec2(entry.x as f32, entry.y as f32);
         let p_exit = vec2(exit.x as f32, exit.y as f32);
@@ -1510,9 +1509,9 @@ fn draw_snake(
 }
 
 fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &AudioBank) {
-    let scale = (layout.board_w / 620.0).clamp(0.65, 1.08);
-    let score_sz = (18.0 * scale).clamp(12.0, 21.0);
-    let top_y = (layout.origin_y - 44.0).max(16.0);
+    let scale = (layout.board_w / 620.0).clamp(0.62, 1.08);
+    let score_sz = (18.0 * scale).clamp(11.0, 20.0);
+    let top_y = (layout.origin_y - 58.0).max(10.0);
     let cx = layout.origin_x + layout.board_w * 0.5;
 
     if let Some(rival) = &game.rival {
@@ -1560,21 +1559,21 @@ fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &Audio
         let best = game.current_mode_best().max(game.player.score);
         let mute_tag = if audio.muted { " MUTE" } else { "" };
         let best_str = format!("BEST {best}{mute_tag}");
-        let bw = measure_vector_text(&best_str, score_sz * 0.86);
+        let bw = measure_vector_text(&best_str, score_sz * 0.84);
         draw_vector_text(
             &best_str,
             layout.origin_x + layout.board_w - bw,
             top_y + 2.0,
-            score_sz * 0.86,
+            score_sz * 0.84,
             pal.hud_muted,
             false,
         );
     }
 
-    // Центр HUD: комбо, волна Roguelite или тег режима
+    // Центр HUD: комбо, волна Roguelite или тег режима (строго выше строки бафов)
     if game.player.combo >= 2 && game.player.combo_timer > 0.0 {
-        let bar_w = (116.0 * scale).clamp(76.0, 128.0);
-        let bar_h = 5.0;
+        let bar_w = (112.0 * scale).clamp(72.0, 124.0);
+        let bar_h = 4.5;
         let frac = (game.player.combo_timer / game.effective_combo_window()).clamp(0.0, 1.0);
         let col = if game.player.combo >= 4 {
             pal.combo_accent
@@ -1585,12 +1584,12 @@ fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &Audio
             &format!("X{}", game.player.combo),
             cx,
             top_y + 8.0,
-            (17.0 * scale).clamp(12.0, 19.0),
+            (16.0 * scale).clamp(11.0, 18.0),
             col,
             true,
         );
-        draw_rectangle(cx - bar_w * 0.5, top_y + 21.0, bar_w, bar_h, pal.tile_b);
-        draw_rectangle(cx - bar_w * 0.5, top_y + 21.0, bar_w * frac, bar_h, col);
+        draw_rectangle(cx - bar_w * 0.5, top_y + 20.0, bar_w, bar_h, pal.tile_b);
+        draw_rectangle(cx - bar_w * 0.5, top_y + 20.0, bar_w * frac, bar_h, col);
     } else {
         let center_text = if game.state == GameState::Replay {
             "REPLAY".to_owned()
@@ -1611,16 +1610,17 @@ fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &Audio
             };
             format!("{}{}", game.wall_mode.short_label(), ai_tag)
         };
-        draw_centered_text(
+        draw_centered_text_fit(
             &center_text,
             cx,
             top_y + 10.0,
-            (16.0 * scale).clamp(12.0, 17.0),
+            (15.5 * scale).clamp(11.0, 16.5),
+            layout.board_w * 0.40,
             pal.hud_muted,
         );
     }
 
-    // Адаптивная строка активных бафов (не перекрывается на узком окне)
+    // Адаптивная строка активных бафов с гарантированным зазором ниже полосы комбо
     let mut buffs: Vec<(String, Color)> = Vec::new();
     if game.slowmo_timer > 0.0 {
         buffs.push((
@@ -1640,19 +1640,27 @@ fn draw_hud(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &Audio
             PowerUpKind::Magnet.color(),
         ));
     }
-    if let Some(r) = &game.rival {
-        if r.is_human_p2 && r.phase_timer > 0.0 {
-            buffs.push((format!("P2 PH {:.1}s", r.phase_timer), pal.p2_head));
-        }
+    if let Some(r) = &game.rival
+        && r.is_human_p2
+        && r.phase_timer > 0.0
+    {
+        buffs.push((format!("P2 PH {:.1}s", r.phase_timer), pal.p2_head));
     }
 
     if !buffs.is_empty() {
-        let buff_y = (layout.origin_y - 10.0).max(46.0);
+        let buff_y = (layout.origin_y - 12.0).max(top_y + 36.0);
         let spacing = (layout.board_w / buffs.len().max(1) as f32).min(124.0);
         let start_x = cx - ((buffs.len() as f32 - 1.0) * spacing) * 0.5;
-        let bsize = (15.0 * scale).clamp(11.0, 16.0);
+        let bsize = (14.5 * scale).clamp(10.5, 15.5);
         for (i, (text, col)) in buffs.iter().enumerate() {
-            draw_centered_text(text, start_x + i as f32 * spacing, buff_y, bsize, *col);
+            draw_centered_text_fit(
+                text,
+                start_x + i as f32 * spacing,
+                buff_y,
+                bsize,
+                spacing - 6.0,
+                *col,
+            );
         }
     }
 }
@@ -1683,8 +1691,15 @@ fn draw_footer(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &Au
         )
     };
 
-    let fsize = (layout.board_w / 46.0).clamp(11.5, 15.0);
-    draw_centered_text(&line, cx, y, fsize, with_alpha(pal.hud_muted, 0.85));
+    let fsize = (layout.board_w / 46.0).clamp(11.0, 15.0);
+    draw_centered_text_fit(
+        &line,
+        cx,
+        y,
+        fsize,
+        layout.board_w + 20.0,
+        with_alpha(pal.hud_muted, 0.85),
+    );
 }
 
 fn draw_state_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, audio: &AudioBank) {
@@ -1702,22 +1717,23 @@ fn draw_state_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, aud
                 layout.board_h,
                 pal.overlay_bg,
             );
-            let title_sz = (layout.board_w * 0.068).clamp(24.0, 44.0);
+            let title_sz = (layout.board_w * 0.066).clamp(18.0, 42.0);
             draw_vector_text_centered(
                 "NEON SNAKE",
                 cx,
-                layout.origin_y + layout.board_h * 0.11,
+                layout.origin_y + layout.board_h * 0.095,
                 title_sz,
                 pal.player_head,
                 true,
             );
 
             let best = game.current_mode_best();
-            draw_centered_text(
+            draw_centered_text_fit(
                 &format!("MODE RECORD: {best}"),
                 cx,
-                layout.origin_y + layout.board_h * 0.18,
-                (layout.board_w * 0.025).clamp(12.0, 16.0),
+                layout.origin_y + layout.board_h * 0.17,
+                (layout.board_w * 0.025).clamp(11.0, 16.0),
+                layout.board_w * 0.8,
                 pal.bonus,
             );
 
@@ -1824,15 +1840,16 @@ fn draw_state_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, aud
                 &format!("WAVE {} - PICK PERK", game.roguelite.wave),
                 cx,
                 layout.origin_y + layout.board_h * 0.14,
-                (layout.board_w * 0.044).clamp(16.0, 28.0),
+                (layout.board_w * 0.042).clamp(14.0, 26.0),
                 pal.combo_accent,
                 true,
             );
-            draw_centered_text(
+            draw_centered_text_fit(
                 "CLICK OR PRESS [1 / 2 / 3]",
                 cx,
-                layout.origin_y + layout.board_h * 0.21,
+                layout.origin_y + layout.board_h * 0.22,
                 15.0,
+                layout.board_w * 0.85,
                 pal.hud_muted,
             );
 
@@ -1857,34 +1874,44 @@ fn draw_state_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, aud
                 );
 
                 let rcx = rect.x + rect.w * 0.5;
+                let max_text_w = (rect.w - 12.0).max(40.0);
                 draw_vector_text_centered(
                     &format!("[{}]", i + 1),
                     rcx,
-                    rect.y + 24.0,
-                    16.0,
+                    rect.y + 22.0,
+                    (rect.h * 0.08).clamp(11.0, 16.0),
                     col,
                     selected,
                 );
+                let title_base = (rect.w * 0.095).clamp(10.0, 15.0);
+                let title_w = measure_vector_text(perk.title(), title_base);
+                let title_sz = if title_w > max_text_w && title_w > 0.0 {
+                    (title_base * (max_text_w / title_w)).max(8.0)
+                } else {
+                    title_base
+                };
                 draw_vector_text_centered(
                     perk.title(),
                     rcx,
                     rect.y + rect.h * 0.34,
-                    (rect.w * 0.095).clamp(11.0, 15.0),
+                    title_sz,
                     WHITE,
                     selected,
                 );
-                draw_centered_text(
+                draw_centered_text_fit(
                     perk.reward_text(),
                     rcx,
                     rect.y + rect.h * 0.58,
-                    (rect.w * 0.088).clamp(11.0, 14.0),
+                    (rect.w * 0.09).clamp(10.0, 14.0),
+                    max_text_w,
                     pal.player_head,
                 );
-                draw_centered_text(
+                draw_centered_text_fit(
                     perk.risk_text(),
                     rcx,
                     rect.y + rect.h * 0.76,
-                    (rect.w * 0.084).clamp(10.5, 13.5),
+                    (rect.w * 0.086).clamp(10.0, 13.5),
+                    max_text_w,
                     pal.apple,
                 );
             }
@@ -1900,8 +1927,8 @@ fn draw_state_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, aud
             draw_vector_text_centered(
                 "PAUSED",
                 cx,
-                cy - 54.0,
-                (layout.board_w * 0.068).clamp(24.0, 42.0),
+                cy - (layout.board_h * 0.11).clamp(36.0, 62.0),
+                (layout.board_w * 0.068).clamp(22.0, 42.0),
                 pal.bonus,
                 true,
             );
@@ -1954,6 +1981,7 @@ fn draw_state_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, aud
                 );
 
                 for (rect, action) in btns {
+                    let speed_label;
                     let label = match action {
                         ReplayAction::Rewind => "<< -3S",
                         ReplayAction::PlayPause => {
@@ -1964,7 +1992,10 @@ fn draw_state_overlay(game: &Game, layout: &BoardLayout, pal: &ThemePalette, aud
                             }
                         }
                         ReplayAction::Forward => "+3S >>",
-                        ReplayAction::Speed => &format!("{:.1}X", rp.speed),
+                        ReplayAction::Speed => {
+                            speed_label = format!("{:.1}X", rp.speed);
+                            &speed_label
+                        }
                         ReplayAction::Exit => "EXIT",
                     };
                     draw_ui_button(
@@ -2009,7 +2040,7 @@ fn draw_gameover_summary(game: &Game, layout: &BoardLayout, pal: &ThemePalette, 
         _ => ("GAME OVER", pal.apple),
     };
 
-    let title_sz = (layout.board_w * 0.060).clamp(20.0, 38.0);
+    let title_sz = (layout.board_w * 0.056).clamp(16.0, 36.0);
     draw_vector_text_centered(
         title,
         cx,
@@ -2020,16 +2051,17 @@ fn draw_gameover_summary(game: &Game, layout: &BoardLayout, pal: &ThemePalette, 
     );
 
     let rec = game.save.record_for(&game.current_mode_key());
-    let stat_x = layout.origin_x + layout.board_w * 0.08;
-    let col2_x = layout.origin_x + layout.board_w * 0.54;
-    let mut y = layout.origin_y + layout.board_h * 0.20;
-    let fsz = (layout.board_w * 0.028).clamp(13.0, 17.5);
-    let line_h = fsz + 8.0;
+    let stat_x = layout.origin_x + layout.board_w * 0.07;
+    let col2_x = layout.origin_x + layout.board_w * 0.53;
+    let col_max_w = layout.board_w * 0.43;
+    let mut y = layout.origin_y + layout.board_h * 0.21;
+    let fsz = (layout.board_w * 0.027).clamp(11.5, 17.0);
+    let line_h = fsz + 7.0;
 
     let left_stats = [
-        format!("SCORE: {}  (BEST {})", game.player.score, rec.best_score),
+        format!("SCORE: {} (BEST {})", game.player.score, rec.best_score),
         format!(
-            "MAX COMBO: x{}  (BEST x{})",
+            "MAX COMBO: x{} (BEST x{})",
             game.stats.max_combo.max(1),
             rec.max_combo.max(1)
         ),
@@ -2052,27 +2084,35 @@ fn draw_gameover_summary(game: &Game, layout: &BoardLayout, pal: &ThemePalette, 
         } else if game.game_mode == GameMode::Roguelite {
             format!(
                 "WAVE: {}  PERKS: {}",
-                game.roguelite.wave, game.stats.perks_picked
+                game.roguelite.wave,
+                game.roguelite.picked_perks.len()
             )
         } else {
             format!("MAX LEN: {}", game.stats.max_length)
         },
     ];
 
-    for i in 0..left_stats.len() {
-        draw_text(&left_stats[i], stat_x, y, fsz, pal.hud_main);
-        draw_text(&right_stats[i], col2_x, y, fsz, pal.hud_muted);
+    for (left, right) in left_stats.iter().zip(right_stats.iter()) {
+        draw_text_fit(left, stat_x, y, fsz, col_max_w, pal.hud_main);
+        draw_text_fit(right, col2_x, y, fsz, col_max_w, pal.hud_muted);
         y += line_h;
     }
 
-    // Мини-график динамики очков и скорости забега
-    let chart_x = stat_x;
-    let chart_y = y + 8.0;
-    let chart_w = layout.board_w * 0.84;
-    let chart_h = (layout.origin_y + layout.board_h - 86.0 - chart_y).clamp(64.0, 150.0);
-    draw_run_chart(game, UiRect::new(chart_x, chart_y, chart_w, chart_h), pal);
+    let btns = gameover_buttons(game, layout);
+    let btn_top = btns
+        .first()
+        .map_or(layout.origin_y + layout.board_h - 52.0, |(r, _)| r.y);
 
-    for (rect, action) in gameover_buttons(game, layout) {
+    // Мини-график динамики очков и скорости забега (строго между статистикой и кнопками)
+    let chart_x = stat_x;
+    let chart_y = y + 6.0;
+    let chart_w = layout.board_w * 0.86;
+    let chart_h = (btn_top - 12.0 - chart_y).clamp(0.0, 150.0);
+    if chart_h >= 44.0 {
+        draw_run_chart(game, UiRect::new(chart_x, chart_y, chart_w, chart_h), pal);
+    }
+
+    for (rect, action) in btns {
         let (label, col, primary) = match action {
             GameOverAction::Retry => ("RETRY [SPACE]", pal.player_head, true),
             GameOverAction::WatchReplay => ("REPLAY [W]", pal.frame_portal_b, false),
@@ -2098,21 +2138,23 @@ fn draw_run_chart(game: &Game, rect: UiRect, pal: &ThemePalette) {
         1.2,
         with_alpha(pal.hud_muted, 0.5),
     );
-    draw_text(
+    draw_text_fit(
         "SCORE (GREEN) / SPEED (CYAN)",
         rect.x + 8.0,
-        rect.y + 15.0,
+        rect.y + 14.0,
         12.0,
+        rect.w - 16.0,
         pal.hud_muted,
     );
 
     let samples = &game.stats.samples;
     if samples.len() < 2 {
-        draw_centered_text(
+        draw_centered_text_fit(
             "NOT ENOUGH DATA",
             rect.x + rect.w * 0.5,
-            rect.y + rect.h * 0.55,
+            rect.y + rect.h * 0.58,
             13.0,
+            rect.w - 16.0,
             pal.hud_muted,
         );
         return;
@@ -2180,34 +2222,65 @@ fn draw_ui_button(
     } else {
         pal.hud_main
     };
+    let max_w = (rect.w - 10.0).max(24.0);
     if primary {
+        let base_sz = (rect.h * 0.44).clamp(10.0, 18.0);
+        let w = measure_vector_text(label, base_sz);
+        let sz = if w > max_w && w > 0.0 {
+            (base_sz * (max_w / w)).max(8.0)
+        } else {
+            base_sz
+        };
         draw_vector_text_centered(
             label,
             rect.x + rect.w * 0.5,
             rect.y + rect.h * 0.5,
-            (rect.h * 0.44).clamp(12.0, 18.0),
+            sz,
             text_col,
             hovered,
         );
     } else {
-        let fsz = (rect.h * 0.62).clamp(12.0, 18.0);
-        draw_centered_text(
+        let fsz = (rect.h * 0.62).clamp(10.5, 17.5);
+        draw_centered_text_fit(
             label,
             rect.x + rect.w * 0.5,
             rect.y + rect.h * 0.5,
             fsz,
+            max_w,
             text_col,
         );
     }
 }
 
-fn draw_centered_text(text: &str, center_x: f32, center_y: f32, font_size: f32, color: Color) {
-    let dims = measure_text(text, None, font_size as u16, 1.0);
+fn fit_font_size(text: &str, desired: f32, max_w: f32) -> f32 {
+    let dims = measure_text(text, None, desired.max(8.0) as u16, 1.0);
+    if dims.width > max_w && dims.width > 1.0 {
+        (desired * (max_w / dims.width)).clamp(8.0, desired)
+    } else {
+        desired
+    }
+}
+
+fn draw_text_fit(text: &str, x: f32, y: f32, desired_size: f32, max_w: f32, color: Color) {
+    let sz = fit_font_size(text, desired_size, max_w);
+    draw_text(text, x, y, sz, color);
+}
+
+fn draw_centered_text_fit(
+    text: &str,
+    center_x: f32,
+    center_y: f32,
+    desired_size: f32,
+    max_w: f32,
+    color: Color,
+) {
+    let sz = fit_font_size(text, desired_size, max_w);
+    let dims = measure_text(text, None, sz as u16, 1.0);
     draw_text(
         text,
         center_x - dims.width * 0.5,
         center_y + dims.height * 0.35,
-        font_size,
+        sz,
         color,
     );
 }

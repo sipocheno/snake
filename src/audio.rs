@@ -6,7 +6,7 @@ use macroquad::audio::{
 
 use crate::types::GRID_WIDTH;
 
-/// 3 панорамных стерео-варианта: Left (-0.7), Center (0.0), Right (+0.7)
+/// 3 панорамных стерео-варианта: Left (-0.72), Center (0.0), Right (+0.72)
 const PAN_BUCKETS: [f32; 3] = [-0.72, 0.0, 0.72];
 
 /// Восходящая пентатоника C-мажор на 8 шагов комбо (C5..E6).
@@ -174,6 +174,7 @@ impl AudioBank {
         if self.music.started || self.muted || !self.music_enabled {
             return;
         }
+        let mut any_started = false;
         for layer in [&self.music.bass, &self.music.drums, &self.music.lead] {
             if let Some(snd) = layer {
                 play_sound(
@@ -183,9 +184,10 @@ impl AudioBank {
                         volume: 0.0,
                     },
                 );
+                any_started = true;
             }
         }
-        self.music.started = true;
+        self.music.started = any_started;
     }
 
     pub fn stop_music(&mut self) {
@@ -260,12 +262,16 @@ impl AudioBank {
     }
 }
 
+fn soft_clip(x: f32) -> f32 {
+    x.tanh()
+}
+
 /// 2-канальный 16-битный PCM WAV с constant-power стереопанорамой.
 fn encode_wav_stereo_i16(sample_rate: u32, mono: &[f32], pan: f32) -> Vec<u8> {
     let angle = ((pan.clamp(-1.0, 1.0) + 1.0) * 0.5) * FRAC_PI_2;
     let gain_l = angle.cos();
     let gain_r = angle.sin();
-    let mut stereo = Vec::with_capacity(mono.len() * 2);
+    let mut stereo = Vec::with_capacity(mono.len());
     for &s in mono {
         stereo.push((s * gain_l, s * gain_r));
     }
@@ -313,18 +319,17 @@ fn synth_eat_note(sr: u32, base_freq: f32, step: usize) -> Vec<f32> {
     for i in 0..n {
         let t = i as f32 / sr as f32;
         let prog = t / dur;
-        // Лёгкий подъём частоты на второй половине, богаче гармоники на высоком комбо
         let freq = if prog < 0.36 {
             base_freq
         } else {
-            base_freq * 1.12246 // +2 полутона
+            base_freq * 1.12246
         };
         phase += TAU * freq / sr as f32;
         let env = (1.0 - prog).powf(1.55) * (t / 0.006).min(1.0);
         let wave = phase.sin() * 0.68
             + (phase * 2.0).sin() * (0.22 + 0.10 * sparkle)
             + (phase * 3.0).sin() * (0.06 + 0.08 * sparkle);
-        out.push(wave * env * 0.56);
+        out.push(soft_clip(wave * env * 0.56));
     }
     out
 }
@@ -348,6 +353,9 @@ fn synth_bonus_samples(sr: u32) -> Vec<f32> {
             out[pos] += s * env * 0.42;
         }
     }
+    for s in &mut out {
+        *s = soft_clip(*s);
+    }
     out
 }
 
@@ -369,6 +377,9 @@ fn synth_powerup_samples(sr: u32) -> Vec<f32> {
             let s = (TAU * freq * t).sin() * 0.65 + (TAU * freq * 3.0 * t).sin() * 0.2;
             out[pos] += s * env * 0.44;
         }
+    }
+    for s in &mut out {
+        *s = soft_clip(*s);
     }
     out
 }
@@ -409,7 +420,7 @@ fn synth_scissors_samples(sr: u32) -> Vec<f32> {
         };
         let env = (pulse1 + pulse2).min(1.0);
         let ring = (TAU * 1950.0 * t).sin() * 0.5 + (TAU * 2850.0 * t).sin() * 0.3;
-        out.push((ring + noise * 0.35) * env * 0.44);
+        out.push(soft_clip((ring + noise * 0.35) * env * 0.44));
     }
     out
 }
@@ -434,11 +445,13 @@ fn synth_turn_samples(sr: u32) -> Vec<f32> {
     let dur = 0.032;
     let n = (sr as f32 * dur) as usize;
     let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0f32;
     for i in 0..n {
         let t = i as f32 / sr as f32;
-        let env = (1.0 - t / dur).powf(2.2);
+        let env = (1.0 - t / dur).powf(2.2) * (t / 0.002).min(1.0);
         let freq = 260.0 + (t / dur) * 90.0;
-        out.push((TAU * freq * t).sin() * env * 0.28);
+        phase += TAU * freq / sr as f32;
+        out.push(phase.sin() * env * 0.28);
     }
     out
 }
@@ -478,6 +491,9 @@ fn synth_perk_samples(sr: u32) -> Vec<f32> {
             out[pos] += s * env * 0.38;
         }
     }
+    for s in &mut out {
+        *s = soft_clip(*s);
+    }
     out
 }
 
@@ -514,7 +530,7 @@ fn synth_crash_samples(sr: u32) -> Vec<f32> {
         let env = (1.0 - prog).powf(1.4);
         let tone =
             (phase.sin() * 0.65 + (phase * 0.5).sin().signum() * 0.2) + noise * 0.25 * (1.0 - prog);
-        out.push(tone * env * 0.52);
+        out.push(soft_clip(tone * env * 0.52));
     }
     out
 }
@@ -538,14 +554,21 @@ fn synth_win_samples(sr: u32) -> Vec<f32> {
             out[pos] += s * env * 0.42;
         }
     }
+    for s in &mut out {
+        *s = soft_clip(*s);
+    }
     out
 }
 
 /// Процедурный синтез 3 синхронных бесшовных стерео-дорожек синтвейва (120 BPM, 4 такта = 8.0с).
+/// Плавные attack/release-огибающие и фазовый интегратор гарантируют отсутствие щелчков и клиппинга.
 fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let dur = 8.0f32;
     let total = (sr as f32 * dur) as usize;
-    let step_dur = 0.125f32; // 1/16 нота при 120 BPM
+    let step_dur = 0.125f32; // 1/16 нота при 120 BPM (64 шага за 8с)
+    let eighth_dur = 0.25f32; // 1/8 нота при 120 BPM (32 шага за 8с)
+    let beat_dur = 0.5f32; // 1/4 нота при 120 BPM (16 долей за 8с)
+
     let chords: [f32; 4] = [110.0, 87.31, 130.81, 98.0]; // A2, F2, C3, G2
     let lead_seq: [[f32; 8]; 4] = [
         [440.0, 523.25, 659.25, 523.25, 783.99, 659.25, 523.25, 440.0],
@@ -562,58 +585,93 @@ fn synth_synthwave_layers(sr: u32) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
     let mut bass_ph = 0.0f32;
     let mut bass_sub_ph = 0.0f32;
+    let mut kick_ph = 0.0f32;
+    let mut snare_ph = 0.0f32;
     let mut lead_ph_l = 0.0f32;
     let mut lead_ph_r = 0.0f32;
+    let mut prev_step16 = usize::MAX;
+    let mut prev_beat = usize::MAX;
+    let mut prev_step8 = usize::MAX;
     let mut lfsr: u32 = 0xC0DE;
 
     for i in 0..total {
         let t = i as f32 / sr as f32;
-        let bar = ((t / 2.0) as usize).min(3);
-        let step16 = (t / step_dur) as usize;
-        let in_step = t - step16 as f32 * step_dur;
+        let step16 = ((t / step_dur) as usize).min(63);
+        let bar = (step16 / 16).min(3);
 
-        // 1. Бас-арпеджио (октавный скачок на каждой чётной/нечётной 16-й)
+        // 1. Бас-арпеджио с чистым сбросом фазы в нуле огибающей
+        if step16 != prev_step16 {
+            bass_ph = 0.0;
+            bass_sub_ph = 0.0;
+            prev_step16 = step16;
+        }
+        let in_step = (t - step16 as f32 * step_dur).max(0.0);
+        let rem_step = (step_dur - in_step).max(0.0);
         let root = chords[bar];
         let bass_freq = if step16 % 4 == 3 { root * 2.0 } else { root };
         bass_ph = (bass_ph + bass_freq / sr as f32).fract();
         bass_sub_ph = (bass_sub_ph + (root * 0.5) / sr as f32).fract();
         let saw = bass_ph * 2.0 - 1.0;
-        let env_b = (-in_step * 18.0).exp() * (in_step / 0.004).min(1.0);
-        let b_sig = (saw * 0.32 + (bass_sub_ph * TAU).sin() * 0.55) * env_b * 0.65;
+        let env_b =
+            (-in_step * 18.0).exp() * (in_step / 0.004).min(1.0) * (rem_step / 0.006).min(1.0);
+        let b_sig = soft_clip((saw * 0.32 + (bass_sub_ph * TAU).sin() * 0.55) * env_b * 0.65);
         let b_width = (t * 0.5 * TAU).sin() * 0.06;
         bass_st.push((b_sig * (1.0 - b_width), b_sig * (1.0 + b_width)));
 
-        // 2. Ударные (4-on-the-floor бочка, снейр на 2/4 долю, хэт на 8-е)
+        // 2. Ударные (фазовый интегратор бочки + мягкий лимитер)
         let bit = (lfsr ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
         lfsr = (lfsr >> 1) | (bit << 15);
         let noise = ((lfsr & 0xFF) as f32 / 127.5) - 1.0;
 
-        let beat_t = t % 0.5;
-        let kick_freq = 128.0 * (-beat_t * 28.0).exp() + 42.0;
-        let kick = (TAU * kick_freq * beat_t).sin() * (-beat_t * 14.0).exp() * 0.72;
+        let beat_idx = ((t / beat_dur) as usize).min(15);
+        if beat_idx != prev_beat {
+            kick_ph = 0.0;
+            snare_ph = 0.0;
+            prev_beat = beat_idx;
+        }
+        let beat_t = (t - beat_idx as f32 * beat_dur).max(0.0);
+        let beat_rem = (beat_dur - beat_t).max(0.0);
+        let beat_fade = (beat_t / 0.002).min(1.0) * (beat_rem / 0.006).min(1.0);
 
-        let snare_beat = ((t / 0.5) as usize) % 2 == 1;
-        let snare = if snare_beat {
-            (noise * 0.6 + (TAU * 190.0 * beat_t).sin() * 0.3) * (-beat_t * 16.0).exp() * 0.52
+        let kick_freq = 128.0 * (-beat_t * 28.0).exp() + 42.0;
+        kick_ph += TAU * kick_freq / sr as f32;
+        let kick = kick_ph.sin() * (-beat_t * 14.0).exp() * beat_fade * 0.66;
+
+        snare_ph += TAU * 190.0 / sr as f32;
+        let snare = if beat_idx % 2 == 1 {
+            (noise * 0.58 + snare_ph.sin() * 0.28) * (-beat_t * 16.0).exp() * beat_fade * 0.46
         } else {
             0.0
         };
 
-        let hat_t = t % 0.25;
-        let hat = noise * (-hat_t * 58.0).exp() * 0.22;
-        let d_l = kick + snare * 0.92 + hat * 1.15;
-        let d_r = kick + snare * 1.08 + hat * 0.85;
+        let step8 = ((t / eighth_dur) as usize).min(31);
+        let in_eighth = (t - step8 as f32 * eighth_dur).max(0.0);
+        let rem_eighth = (eighth_dur - in_eighth).max(0.0);
+        let hat = noise
+            * (-in_eighth * 58.0).exp()
+            * (in_eighth / 0.0015).min(1.0)
+            * (rem_eighth / 0.004).min(1.0)
+            * 0.18;
+
+        let d_l = soft_clip((kick + snare * 0.92 + hat * 1.15) * 0.85);
+        let d_r = soft_clip((kick + snare * 1.08 + hat * 0.85) * 0.85);
         drums_st.push((d_l, d_r));
 
-        // 3. Неоновый лид-арпеджиатор со стерео-детюном
-        let eighth = ((t % 2.0) / 0.25) as usize;
-        let in_eighth = (t % 2.0) - eighth as f32 * 0.25;
-        let l_freq = lead_seq[bar][eighth.min(7)];
+        // 3. Неоновый лид-арпеджиатор со стерео-детюном и бесшовным затуханием
+        if step8 != prev_step8 {
+            lead_ph_l = 0.0;
+            lead_ph_r = 0.0;
+            prev_step8 = step8;
+        }
+        let l_freq = lead_seq[bar][step8 % 8];
         lead_ph_l += TAU * (l_freq * 0.997) / sr as f32;
         lead_ph_r += TAU * (l_freq * 1.003) / sr as f32;
-        let env_l = (-in_eighth * 9.5).exp() * (in_eighth / 0.008).min(1.0);
-        let l_l = (lead_ph_l.sin() * 0.65 + (lead_ph_l * 2.0).sin() * 0.2) * env_l * 0.55;
-        let l_r = (lead_ph_r.sin() * 0.65 + (lead_ph_r * 2.0).sin() * 0.2) * env_l * 0.55;
+        let env_l =
+            (-in_eighth * 9.5).exp() * (in_eighth / 0.008).min(1.0) * (rem_eighth / 0.008).min(1.0);
+        let l_l =
+            soft_clip((lead_ph_l.sin() * 0.65 + (lead_ph_l * 2.0).sin() * 0.2) * env_l * 0.55);
+        let l_r =
+            soft_clip((lead_ph_r.sin() * 0.65 + (lead_ph_r * 2.0).sin() * 0.2) * env_l * 0.55);
         lead_st.push((l_l, l_r));
     }
 

@@ -17,9 +17,9 @@ pub struct PortalPair {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LaserState {
-    Off { time_to_active: f32 },
-    Warning { progress: f32, time_to_active: f32 },
-    Active { remaining: f32 },
+    Off,
+    Warning { progress: f32 },
+    Active,
 }
 
 #[derive(Clone, Debug)]
@@ -39,19 +39,14 @@ impl LaserBarrier {
         let t = (elapsed + self.phase_offset).rem_euclid(self.period);
         let off_dur = (self.period - self.warn_dur - self.active_dur).max(0.5);
         if t < off_dur {
-            LaserState::Off {
-                time_to_active: (off_dur + self.warn_dur) - t,
-            }
+            LaserState::Off
         } else if t < off_dur + self.warn_dur {
             let into_warn = t - off_dur;
             LaserState::Warning {
                 progress: (into_warn / self.warn_dur).clamp(0.0, 1.0),
-                time_to_active: (off_dur + self.warn_dur) - t,
             }
         } else {
-            LaserState::Active {
-                remaining: (self.period - t).max(0.0),
-            }
+            LaserState::Active
         }
     }
 }
@@ -137,12 +132,12 @@ impl GameMap {
             let st = barrier.evaluate(elapsed);
             barrier.state = st;
             match st {
-                LaserState::Active { .. } => {
+                LaserState::Active => {
                     for &c in &barrier.cells {
                         self.active_lasers[c.to_index()] = true;
                     }
                 }
-                LaserState::Warning { progress, .. } if progress >= 0.35 => {
+                LaserState::Warning { progress } if progress >= 0.35 => {
                     for &c in &barrier.cells {
                         self.warning_lasers[c.to_index()] = true;
                     }
@@ -169,34 +164,36 @@ impl GameMap {
             return false;
         }
 
-        // Горизонтальные и вертикальные лучи длиной 3..5 клеток
+        // Горизонтальные и вертикальные лучи длиной 3..4 клетки
         for horizontal in [true, false] {
             for len in [4i32, 3] {
                 if horizontal {
                     for y in min_b..max_h {
-                        for x in min_b..(max_w - len) {
+                        for x in min_b..=(max_w - len) {
+                            let emitter_a = Point::new(x - 1, y);
+                            let emitter_b = Point::new(x + len, y);
                             let cells: Vec<Point> =
                                 (0..len).map(|k| Point::new(x + k, y)).collect();
-                            if self.laser_cells_valid(&cells, forbidden) {
-                                candidates.push((
-                                    Point::new(x - 1, y),
-                                    Point::new(x + len, y),
-                                    cells,
-                                ));
+                            if self.laser_emitter_valid(emitter_a)
+                                && self.laser_emitter_valid(emitter_b)
+                                && self.laser_cells_valid(&cells, forbidden)
+                            {
+                                candidates.push((emitter_a, emitter_b, cells));
                             }
                         }
                     }
                 } else {
                     for x in min_b..max_w {
-                        for y in min_b..(max_h - len) {
+                        for y in min_b..=(max_h - len) {
+                            let emitter_a = Point::new(x, y - 1);
+                            let emitter_b = Point::new(x, y + len);
                             let cells: Vec<Point> =
                                 (0..len).map(|k| Point::new(x, y + k)).collect();
-                            if self.laser_cells_valid(&cells, forbidden) {
-                                candidates.push((
-                                    Point::new(x, y - 1),
-                                    Point::new(x, y + len),
-                                    cells,
-                                ));
+                            if self.laser_emitter_valid(emitter_a)
+                                && self.laser_emitter_valid(emitter_b)
+                                && self.laser_cells_valid(&cells, forbidden)
+                            {
+                                candidates.push((emitter_a, emitter_b, cells));
                             }
                         }
                     }
@@ -218,11 +215,13 @@ impl GameMap {
             warn_dur: 1.5,
             active_dur: 2.6,
             phase_offset,
-            state: LaserState::Off {
-                time_to_active: 3.3,
-            },
+            state: LaserState::Off,
         });
         true
+    }
+
+    fn laser_emitter_valid(&self, p: Point) -> bool {
+        p.in_bounds() && !self.is_portal(p) && !self.is_laser_cell(p)
     }
 
     fn laser_cells_valid(&self, cells: &[Point], forbidden: &[bool; TOTAL_CELLS]) -> bool {
@@ -241,7 +240,7 @@ impl GameMap {
         true
     }
 
-    /// Добавляет симметричные препятствия во время Roguelite-забега, проверяя связность карты.
+    /// Добавляет симметричные препятствия во время Roguelite-забега, проверяя связность карты и выходы порталов.
     pub fn add_roguelite_obstacles(
         &mut self,
         forbidden: &[bool; TOTAL_CELLS],
@@ -249,9 +248,17 @@ impl GameMap {
         seed_point: Point,
         rng: &mut DetRng,
     ) -> bool {
+        let min_x = 2 + self.shrink_rings;
+        let max_x = GRID_WIDTH / 2;
+        let min_y = 2 + self.shrink_rings;
+        let max_y = GRID_HEIGHT - 2 - self.shrink_rings;
+        if min_x >= max_x || min_y >= max_y {
+            return false;
+        }
+
         for _ in 0..32 {
-            let x = rng.i32((2 + self.shrink_rings)..(GRID_WIDTH / 2));
-            let y = rng.i32((2 + self.shrink_rings)..(GRID_HEIGHT - 2 - self.shrink_rings));
+            let x = rng.i32(min_x..max_x);
+            let y = rng.i32(min_y..max_y);
             let a = Point::new(x, y);
             let b = mirror_180(a);
             if a == b {
@@ -263,6 +270,8 @@ impl GameMap {
                 || self.obstacles[b.to_index()]
                 || self.is_portal(a)
                 || self.is_portal(b)
+                || self.is_near_portal(a)
+                || self.is_near_portal(b)
                 || self.is_laser_cell(a)
                 || self.is_laser_cell(b)
             {
@@ -283,26 +292,89 @@ impl GameMap {
         false
     }
 
-    /// Сужает арену на 1 кольцо по периметру (до 2 колец в Roguelite).
-    pub fn shrink_arena_ring(&mut self, forbidden: &[bool; TOTAL_CELLS]) -> bool {
+    /// Сужает арену на 1 кольцо по периметру (до 2 колец в Roguelite),
+    /// сохраняя связность графа и запечатывая изолированные карманы.
+    pub fn shrink_arena_ring(
+        &mut self,
+        forbidden: &[bool; TOTAL_CELLS],
+        snake_body: &VecDeque<Point>,
+        wall_mode: WallMode,
+    ) -> bool {
         if self.shrink_rings >= 2 {
             return false;
         }
+        let Some(&seed_point) = snake_body.front() else {
+            return false;
+        };
+
         let r = self.shrink_rings;
+        let mut candidate = self.obstacles;
+
         for x in r..(GRID_WIDTH - r) {
             for y in [r, GRID_HEIGHT - 1 - r] {
                 let p = Point::new(x, y);
-                if !forbidden[p.to_index()] && !self.is_portal(p) {
-                    self.obstacles[p.to_index()] = true;
+                if !forbidden[p.to_index()] && !self.is_portal(p) && !self.is_laser_cell(p) {
+                    candidate[p.to_index()] = true;
                 }
             }
         }
         for y in r..(GRID_HEIGHT - r) {
             for x in [r, GRID_WIDTH - 1 - r] {
                 let p = Point::new(x, y);
-                if !forbidden[p.to_index()] && !self.is_portal(p) {
-                    self.obstacles[p.to_index()] = true;
+                if !forbidden[p.to_index()] && !self.is_portal(p) && !self.is_laser_cell(p) {
+                    candidate[p.to_index()] = true;
                 }
+            }
+        }
+
+        let reachable =
+            reachable_mask_with_portals(&candidate, &self.portals, seed_point, wall_mode);
+
+        // Проверяем, что все сегменты змейки и все порталы остаются в единой достижимой компоненте
+        if snake_body
+            .iter()
+            .any(|seg| !seg.in_bounds() || !reachable[seg.to_index()])
+        {
+            return false;
+        }
+        if self
+            .portals
+            .iter()
+            .any(|pair| !reachable[pair.a.to_index()] || !reachable[pair.b.to_index()])
+        {
+            return false;
+        }
+
+        // Запечатываем отрезанные процедурными стенами пустые карманы, чтобы еда никогда там не спавнилась
+        for (idx, wall) in candidate.iter_mut().enumerate() {
+            if !*wall && !reachable[idx] {
+                *wall = true;
+            }
+        }
+
+        if open_cell_count(&candidate) < 64 {
+            return false;
+        }
+
+        self.obstacles = candidate;
+        // Удаляем лазеры, если хотя бы одна их клетка оказалась замурована
+        self.lasers
+            .retain(|b| b.cells.iter().all(|c| !self.obstacles[c.to_index()]));
+        self.active_lasers.fill(false);
+        self.warning_lasers.fill(false);
+        for barrier in &self.lasers {
+            match barrier.state {
+                LaserState::Active => {
+                    for &c in &barrier.cells {
+                        self.active_lasers[c.to_index()] = true;
+                    }
+                }
+                LaserState::Warning { progress } if progress >= 0.35 => {
+                    for &c in &barrier.cells {
+                        self.warning_lasers[c.to_index()] = true;
+                    }
+                }
+                _ => {}
             }
         }
         self.shrink_rings += 1;
@@ -331,6 +403,12 @@ impl GameMap {
 
     pub fn is_portal(&self, p: Point) -> bool {
         self.portals.iter().any(|pair| pair.a == p || pair.b == p)
+    }
+
+    fn is_near_portal(&self, p: Point) -> bool {
+        self.portals
+            .iter()
+            .any(|pair| is_cardinal_adjacent(p, pair.a) || is_cardinal_adjacent(p, pair.b))
     }
 
     pub fn portal_exit(&self, p: Point) -> Option<(Point, usize)> {
@@ -533,12 +611,12 @@ fn prune_dead_ends(grid: &mut [bool; TOTAL_CELLS], wall_mode: WallMode) {
                     }
                 }
 
-                if open_neighbors < 2 {
-                    if let Some(wall) = adj_wall {
-                        grid[wall.to_index()] = false;
-                        grid[mirror_180(wall).to_index()] = false;
-                        changed = true;
-                    }
+                if open_neighbors < 2
+                    && let Some(wall) = adj_wall
+                {
+                    grid[wall.to_index()] = false;
+                    grid[mirror_180(wall).to_index()] = false;
+                    changed = true;
                 }
             }
         }
@@ -553,25 +631,38 @@ fn open_cell_count(grid: &[bool; TOTAL_CELLS]) -> usize {
     grid.iter().filter(|&&o| !o).count()
 }
 
-fn is_fully_connected(grid: &[bool; TOTAL_CELLS], start: Point, wall_mode: WallMode) -> bool {
+fn reachable_mask_with_portals(
+    grid: &[bool; TOTAL_CELLS],
+    portals: &[PortalPair],
+    start: Point,
+    wall_mode: WallMode,
+) -> [bool; TOTAL_CELLS] {
+    let mut visited = [false; TOTAL_CELLS];
     if !start.in_bounds() || grid[start.to_index()] {
-        return false;
+        return visited;
     }
 
-    let total_open = open_cell_count(grid);
-    let mut visited = [false; TOTAL_CELLS];
-    let mut queue = VecDeque::with_capacity(total_open);
-
+    let mut queue = VecDeque::with_capacity(TOTAL_CELLS);
     visited[start.to_index()] = true;
     queue.push_back(start);
-    let mut count = 0usize;
 
     while let Some(curr) = queue.pop_front() {
-        count += 1;
         for dir in Direction::ALL {
-            let Some(next) = step_point(curr, dir, wall_mode) else {
+            let Some(raw) = step_point(curr, dir, wall_mode) else {
                 continue;
             };
+            let next = portals
+                .iter()
+                .find_map(|pair| {
+                    if pair.a == raw {
+                        Some(pair.b)
+                    } else if pair.b == raw {
+                        Some(pair.a)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(raw);
             let ni = next.to_index();
             if !visited[ni] && !grid[ni] {
                 visited[ni] = true;
@@ -580,6 +671,17 @@ fn is_fully_connected(grid: &[bool; TOTAL_CELLS], start: Point, wall_mode: WallM
         }
     }
 
+    visited
+}
+
+fn is_fully_connected(grid: &[bool; TOTAL_CELLS], start: Point, wall_mode: WallMode) -> bool {
+    if !start.in_bounds() || grid[start.to_index()] {
+        return false;
+    }
+
+    let total_open = open_cell_count(grid);
+    let visited = reachable_mask_with_portals(grid, &[], start, wall_mode);
+    let count = visited.iter().filter(|&&v| v).count();
     count == total_open
 }
 

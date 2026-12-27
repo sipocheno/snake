@@ -48,10 +48,23 @@ impl ReplayRecorder {
         self.events.push(ReplayEvent { tick, actor, input });
     }
 
-    pub fn record_ghost_step(&mut self, head: Point, grew: bool) {
+    pub fn record_ghost_step(&mut self, head: Point, grew: bool, tick: u64) {
         // Ограничиваем длину призрака для компактного save.json
         if self.ghost_steps.len() < 8_000 {
-            self.ghost_steps.push(GhostStep { head, grew });
+            self.ghost_steps.push(GhostStep {
+                head,
+                grew,
+                trim: 0,
+                tick,
+            });
+        }
+    }
+
+    pub fn record_ghost_trim(&mut self, count: u8) {
+        if count > 0
+            && let Some(last) = self.ghost_steps.last_mut()
+        {
+            last.trim = last.trim.saturating_add(count);
         }
     }
 
@@ -124,23 +137,37 @@ impl ReplayPlayer {
     }
 }
 
-/// Полупрозрачный «призрак» лучшего забега на том же режиме/арене.
+/// Полупрозрачный «призрак» лучшего забега на совместимой арене.
 pub struct GhostRunner {
     pub steps: Vec<GhostStep>,
     pub body: VecDeque<Point>,
     pub step_idx: usize,
     pub active: bool,
-    pub best_score: u32,
+    tick_synced: bool,
 }
 
 impl GhostRunner {
-    pub fn from_replay(replay: Option<&ReplayData>, spawn_head: Point) -> Self {
+    pub fn from_replay(
+        replay: Option<&ReplayData>,
+        spawn_head: Point,
+        current_seed: u64,
+        map_mode: MapMode,
+        lasers_enabled: bool,
+    ) -> Self {
         let Some(rep) = replay else {
             return Self::empty();
         };
         if rep.ghost_steps.is_empty() {
             return Self::empty();
         }
+        // На процедурных картах с препятствиями/лазерами призрак с другого сида
+        // несовместим с геометрией арены и полз бы сквозь стены.
+        let same_geometry =
+            rep.seed == current_seed || (map_mode == MapMode::Open && !lasers_enabled);
+        if rep.map_mode != map_mode || rep.lasers_enabled != lasers_enabled || !same_geometry {
+            return Self::empty();
+        }
+
         let (dx, dy) = Direction::Right.delta();
         let body = VecDeque::from([
             spawn_head,
@@ -148,12 +175,13 @@ impl GhostRunner {
             Point::new(spawn_head.x - dx * 2, spawn_head.y - dy * 2),
             Point::new(spawn_head.x - dx * 3, spawn_head.y - dy * 3),
         ]);
+        let tick_synced = rep.ghost_steps.first().is_some_and(|s| s.tick > 0);
         Self {
             steps: rep.ghost_steps.clone(),
             body,
             step_idx: 0,
             active: true,
-            best_score: rep.final_score,
+            tick_synced,
         }
     }
 
@@ -163,22 +191,51 @@ impl GhostRunner {
             body: VecDeque::new(),
             step_idx: 0,
             active: false,
-            best_score: 0,
+            tick_synced: false,
+        }
+    }
+
+    pub fn is_tick_synced(&self) -> bool {
+        self.tick_synced
+    }
+
+    pub fn advance_to_tick(&mut self, sim_tick: u64) {
+        if !self.active || !self.tick_synced {
+            return;
+        }
+        while let Some(&step) = self.steps.get(self.step_idx) {
+            if step.tick > sim_tick {
+                break;
+            }
+            self.apply_step(step);
+            self.step_idx += 1;
+        }
+        if self.step_idx >= self.steps.len() {
+            self.active = false;
         }
     }
 
     pub fn advance_step(&mut self) {
-        if !self.active {
+        if !self.active || self.tick_synced {
             return;
         }
         if let Some(&step) = self.steps.get(self.step_idx) {
-            self.body.push_front(step.head);
-            if !step.grew {
-                self.body.pop_back();
-            }
+            self.apply_step(step);
             self.step_idx += 1;
         } else {
             self.active = false;
+        }
+    }
+
+    fn apply_step(&mut self, step: GhostStep) {
+        self.body.push_front(step.head);
+        if !step.grew {
+            self.body.pop_back();
+        }
+        for _ in 0..step.trim {
+            if self.body.len() > 4 {
+                self.body.pop_back();
+            }
         }
     }
 }

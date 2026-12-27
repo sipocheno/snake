@@ -7,7 +7,7 @@ pub const GRID_WIDTH: i32 = 20;
 pub const GRID_HEIGHT: i32 = 20;
 pub const TOTAL_CELLS: usize = (GRID_WIDTH * GRID_HEIGHT) as usize;
 
-pub const HUD_HEIGHT: f32 = 76.0;
+pub const HUD_HEIGHT: f32 = 82.0;
 pub const FOOTER_HEIGHT: f32 = 34.0;
 pub const BOARD_PADDING: f32 = 20.0;
 
@@ -437,7 +437,7 @@ impl PerkKind {
             Self::PowerSurge => "+45% BUFFS  +30% DUR",
             Self::LaserGrid => "+30% PTS  +120 BONUS",
             Self::ArenaCompression => "+50% PTS  TRIM -3",
-            Self::PhaseMaster => "+2.5S PHASE + INSTANT",
+            Self::PhaseMaster => "+25% BUFFS  +3S PHASE",
         }
     }
 
@@ -474,7 +474,6 @@ pub struct RogueliteMods {
     pub powerup_spawn_mult: f32,
     pub buff_dur_mult: f32,
     pub bonus_ttl_mult: f32,
-    pub shrink_rings: i32,
     pub picked_perks: Vec<PerkKind>,
     pub offered_perks: [PerkKind; 3],
     pub selected_offer: usize,
@@ -491,7 +490,6 @@ impl Default for RogueliteMods {
             powerup_spawn_mult: 1.0,
             buff_dur_mult: 1.0,
             bonus_ttl_mult: 1.0,
-            shrink_rings: 0,
             picked_perks: Vec::new(),
             offered_perks: [
                 PerkKind::ComboExtender,
@@ -534,7 +532,6 @@ pub struct RunStats {
     pub peak_fill_pct: f32,
     pub powerups_collected: u32,
     pub bonuses_collected: u32,
-    pub perks_picked: u32,
     pub sample_accum: f32,
     pub samples: Vec<RunSample>,
 }
@@ -554,6 +551,8 @@ pub enum ReplayInput {
     Dir(Direction),
     Boost(bool),
     PickPerk(u8),
+    ToggleAi(bool),
+    SetAiStrategy(AiStrategy),
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -567,6 +566,10 @@ pub struct ReplayEvent {
 pub struct GhostStep {
     pub head: Point,
     pub grew: bool,
+    #[serde(default)]
+    pub trim: u8,
+    #[serde(default)]
+    pub tick: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

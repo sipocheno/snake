@@ -294,6 +294,12 @@ pub struct PostFx {
     last_mode_active: bool,
 }
 
+impl Default for PostFx {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl PostFx {
     pub fn new() -> Self {
         let (w, h) = physical_size();
@@ -341,7 +347,7 @@ impl PostFx {
         let Some(shaders) = &self.shaders else {
             return;
         };
-        if mode == PostFxMode::Off {
+        if !self.last_mode_active || mode == PostFxMode::Off {
             return;
         }
 
