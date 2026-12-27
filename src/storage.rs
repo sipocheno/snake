@@ -2,16 +2,43 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{PostFxMode, SpeedPreset, WallMode};
+use crate::types::{GameMode, MapMode, PostFxMode, SpeedPreset, ThemeId, WallMode};
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SaveData {
     pub best_score: u32,
+    pub vs_ai_wins: u32,
     pub speed_preset: SpeedPreset,
     pub wall_mode: WallMode,
+    pub game_mode: GameMode,
+    pub map_mode: MapMode,
     pub postfx_mode: PostFxMode,
+    pub theme: ThemeId,
+    #[serde(default = "default_true")]
+    pub lighting_enabled: bool,
     pub muted: bool,
+}
+
+impl Default for SaveData {
+    fn default() -> Self {
+        Self {
+            best_score: 0,
+            vs_ai_wins: 0,
+            speed_preset: SpeedPreset::default(),
+            wall_mode: WallMode::default(),
+            game_mode: GameMode::default(),
+            map_mode: MapMode::default(),
+            postfx_mode: PostFxMode::default(),
+            theme: ThemeId::default(),
+            lighting_enabled: true,
+            muted: false,
+        }
+    }
 }
 
 impl SaveData {

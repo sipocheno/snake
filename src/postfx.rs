@@ -2,7 +2,7 @@ use macroquad::prelude::*;
 
 use crate::types::PostFxMode;
 
-const BLOOM_LEVELS: usize = 5; // 1/2, 1/4, 1/8, 1/16, 1/32 от физического разрешения
+const BLOOM_LEVELS: usize = 5;
 
 const VERTEX_SHADER: &str = r#"#version 100
 precision highp float;
@@ -21,7 +21,6 @@ void main() {
 }
 "#;
 
-// Проход 1: выделение яркости с мягким коленом + Karis average (анти-мерцание тонких линий)
 const PREFILTER_FRAGMENT: &str = r#"#version 100
 precision highp float;
 
@@ -67,7 +66,6 @@ void main() {
 }
 "#;
 
-// Проходы 2..5: Dual Kawase Downsample (5 тэпов -> эффективное 13-тэповое ядро за счёт билинейности)
 const DOWNSAMPLE_FRAGMENT: &str = r#"#version 100
 precision highp float;
 
@@ -90,7 +88,6 @@ void main() {
 }
 "#;
 
-// Проходы 6..9: Dual Kawase Upsample (8-тэповый тент) + смешивание с уровнем пирамиды
 const UPSAMPLE_FRAGMENT: &str = r#"#version 100
 precision highp float;
 
@@ -123,7 +120,6 @@ void main() {
 }
 "#;
 
-// Финальный проход: композитинг сцены и bloom + мягкий shoulder + аберрация + CRT + виньетка
 const COMPOSITE_FRAGMENT: &str = r#"#version 100
 precision highp float;
 
@@ -136,6 +132,7 @@ uniform vec2 u_screen_size;
 uniform float u_bloom_intensity;
 uniform float u_crt;
 uniform float u_aberration;
+uniform float u_slowmo;
 
 vec2 curve_uv(vec2 p) {
     vec2 c = p * 2.0 - 1.0;
@@ -153,7 +150,7 @@ void main() {
     }
 
     vec2 dir = sample_uv - vec2(0.5, 0.5);
-    float ca = u_aberration + u_crt * 0.0014;
+    float ca = u_aberration + u_crt * 0.0014 + u_slowmo * 0.0012;
 
     vec3 base;
     base.r = texture2D(Texture, sample_uv + dir * ca).r;
@@ -162,9 +159,15 @@ void main() {
 
     vec3 bloom = texture2D(u_bloom_tex, sample_uv).rgb;
 
-    // Сложение + мягкая компрессия только выше 0.85, чтобы неон не выбивался в плоский белый
     vec3 hdr = base + bloom * u_bloom_intensity;
     vec3 col = hdr / (vec3(1.0) + max(hdr - vec3(0.85), vec3(0.0)) * 0.55);
+
+    // Холодный циановый оттенок и лёгкое обесцвечивание при активном Slow-Mo
+    if (u_slowmo > 0.001) {
+        float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        vec3 cool = mix(col, vec3(luma) * vec3(0.84, 1.04, 1.18), 0.34 * u_slowmo);
+        col = cool;
+    }
 
     if (u_crt > 0.001) {
         float scan = sin(sample_uv.y * u_screen_size.y * 2.1) * 0.5 + 0.5;
@@ -174,7 +177,7 @@ void main() {
     }
 
     float dist = length(dir);
-    float vig_strength = mix(0.24, 0.48, u_crt);
+    float vig_strength = mix(0.24, 0.48, u_crt) + u_slowmo * 0.16;
     float vig = 1.0 - smoothstep(0.42, 1.05, dist) * vig_strength;
     col *= vig;
 
@@ -267,6 +270,7 @@ impl BloomShaders {
                     UniformDesc::new("u_bloom_intensity", UniformType::Float1),
                     UniformDesc::new("u_crt", UniformType::Float1),
                     UniformDesc::new("u_aberration", UniformType::Float1),
+                    UniformDesc::new("u_slowmo", UniformType::Float1),
                 ],
                 textures: vec!["u_bloom_tex".to_owned()],
                 ..Default::default()
@@ -330,7 +334,7 @@ impl PostFx {
         clear_background(bg);
     }
 
-    pub fn end_and_present(&self, mode: PostFxMode, time: f32, shake: f32) {
+    pub fn end_and_present(&self, mode: PostFxMode, time: f32, shake: f32, slowmo: f32) {
         let Some(shaders) = &self.shaders else {
             return;
         };
@@ -344,7 +348,6 @@ impl PostFx {
             PostFxMode::Off => return,
         };
 
-        // 1. Bright Pass + 1/2 Downsample: scene -> down_mips[0]
         shaders.prefilter.set_uniform(
             "u_texel_size",
             vec2(1.0 / self.scene.w as f32, 1.0 / self.scene.h as f32),
@@ -357,7 +360,6 @@ impl PostFx {
             &shaders.prefilter,
         );
 
-        // 2. Dual Kawase Downsample: down_mips[i] -> down_mips[i + 1]
         for i in 0..BLOOM_LEVELS - 1 {
             let src = &self.down_mips[i];
             let dst = &self.down_mips[i + 1];
@@ -368,7 +370,6 @@ impl PostFx {
             render_mip_pass(dst, &src.rt.texture, &shaders.downsample);
         }
 
-        // 3. Dual Kawase Upsample: down[4] -> up[3] -> up[2] -> up[1] -> up[0]
         for i in (0..BLOOM_LEVELS - 1).rev() {
             let src = if i == BLOOM_LEVELS - 2 {
                 &self.down_mips[BLOOM_LEVELS - 1]
@@ -390,7 +391,6 @@ impl PostFx {
             render_mip_pass(dst, &src.rt.texture, &shaders.upsample);
         }
 
-        // 4. Финальный композитинг на экран
         set_default_camera();
         clear_background(Color::from_rgba(6, 9, 14, 255));
 
@@ -405,6 +405,7 @@ impl PostFx {
             .set_uniform("u_bloom_intensity", bloom_intensity);
         shaders.composite.set_uniform("u_crt", crt);
         shaders.composite.set_uniform("u_aberration", aberration);
+        shaders.composite.set_uniform("u_slowmo", slowmo);
         shaders
             .composite
             .set_texture("u_bloom_tex", self.up_mips[0].rt.texture.clone());

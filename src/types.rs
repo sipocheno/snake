@@ -5,7 +5,7 @@ pub const GRID_WIDTH: i32 = 20;
 pub const GRID_HEIGHT: i32 = 20;
 pub const TOTAL_CELLS: usize = (GRID_WIDTH * GRID_HEIGHT) as usize;
 
-pub const HUD_HEIGHT: f32 = 64.0;
+pub const HUD_HEIGHT: f32 = 72.0;
 pub const FOOTER_HEIGHT: f32 = 30.0;
 pub const BOARD_PADDING: f32 = 20.0;
 
@@ -15,6 +15,14 @@ pub const BOOST_MULTIPLIER: f32 = 1.65;
 pub const AI_BOOST_MULTIPLIER: f32 = 3.5;
 pub const BONUS_EVERY: u32 = 5;
 pub const BONUS_LIFETIME: f32 = 7.5;
+
+pub const POWERUP_LIFETIME: f32 = 10.5;
+pub const POWERUP_SPAWN_MIN: f32 = 7.5;
+pub const POWERUP_SPAWN_MAX: f32 = 12.0;
+pub const SLOWMO_DURATION: f32 = 6.0;
+pub const PHASE_DURATION: f32 = 5.0;
+pub const MAGNET_DURATION: f32 = 7.0;
+pub const MAGNET_RANGE: i32 = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Point {
@@ -136,6 +144,55 @@ impl WallMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum GameMode {
+    #[default]
+    Solo,
+    VsAi,
+}
+
+impl GameMode {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Solo => Self::VsAi,
+            Self::VsAi => Self::Solo,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Solo => "SOLO",
+            Self::VsAi => "PLAYER VS AI",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum MapMode {
+    #[default]
+    Open,
+    Obstacles,
+    WarpArena,
+}
+
+impl MapMode {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Open => Self::Obstacles,
+            Self::Obstacles => Self::WarpArena,
+            Self::WarpArena => Self::Open,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN GRID",
+            Self::Obstacles => "PROCEDURAL WALLS",
+            Self::WarpArena => "WALLS + PORTALS",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
 pub enum PostFxMode {
     #[default]
     Bloom,
@@ -168,6 +225,62 @@ pub enum GameState {
     Paused,
     GameOver,
     Won,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MatchOutcome {
+    SoloCrash,
+    SoloWin,
+    PlayerWinRivalCrash,
+    AiWinPlayerCrash,
+    DrawHeadOn,
+    ScoreWinPlayer,
+    ScoreWinAi,
+    ScoreDraw,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PowerUpKind {
+    SlowMo,
+    Phase,
+    Scissors,
+    Magnet,
+}
+
+impl PowerUpKind {
+    pub fn random() -> Self {
+        match rand::gen_range(0, 4) {
+            0 => Self::SlowMo,
+            1 => Self::Phase,
+            2 => Self::Scissors,
+            _ => Self::Magnet,
+        }
+    }
+
+    pub const fn color(self) -> Color {
+        match self {
+            Self::SlowMo => Color::from_rgba(56, 189, 248, 255),
+            Self::Phase => Color::from_rgba(165, 243, 252, 255),
+            Self::Scissors => Color::from_rgba(163, 230, 53, 255),
+            Self::Magnet => Color::from_rgba(244, 114, 182, 255),
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SlowMo => "SLOW-MO",
+            Self::Phase => "PHASE",
+            Self::Scissors => "SCISSORS",
+            Self::Magnet => "MAGNET",
+        }
+    }
+}
+
+pub struct PowerUpItem {
+    pub pos: Point,
+    pub kind: PowerUpKind,
+    pub ttl: f32,
+    pub max_ttl: f32,
 }
 
 pub struct BonusFood {
@@ -238,6 +351,10 @@ pub fn step_point(from: Point, dir: Direction, wall_mode: WallMode) -> Option<Po
     }
 }
 
+pub fn is_cardinal_adjacent(a: Point, b: Point) -> bool {
+    (a.x - b.x).abs() + (a.y - b.y).abs() == 1
+}
+
 pub fn torus_step(from: Point, to: Point) -> (i32, i32) {
     let mut dx = to.x - from.x;
     let mut dy = to.y - from.y;
@@ -254,6 +371,16 @@ pub fn torus_step(from: Point, to: Point) -> (i32, i32) {
     (dx, dy)
 }
 
+pub fn manhattan_dist(a: Point, b: Point, wall_mode: WallMode) -> i32 {
+    let mut dx = (a.x - b.x).abs();
+    let mut dy = (a.y - b.y).abs();
+    if wall_mode == WallMode::Portal {
+        dx = dx.min(GRID_WIDTH - dx);
+        dy = dy.min(GRID_HEIGHT - dy);
+    }
+    dx + dy
+}
+
 pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);
     Color::new(
@@ -266,4 +393,35 @@ pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
 
 pub fn with_alpha(c: Color, alpha: f32) -> Color {
     Color::new(c.r, c.g, c.b, alpha.clamp(0.0, 1.0))
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum ThemeId {
+    #[default]
+    CyberNeon,
+    Synthwave,
+    Matrix,
+    Gruvbox,
+    GameBoy,
+}
+
+impl ThemeId {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::CyberNeon => Self::Synthwave,
+            Self::Synthwave => Self::Matrix,
+            Self::Matrix => Self::Gruvbox,
+            Self::Gruvbox => Self::GameBoy,
+            Self::GameBoy => Self::CyberNeon,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CyberNeon => "CYBER NEON",
+            Self::Synthwave => "SYNTHWAVE",
+            Self::Matrix => "MATRIX",
+            Self::Gruvbox => "GRUVBOX",
+            Self::GameBoy => "GAMEBOY",
+        }
+    }
 }

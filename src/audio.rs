@@ -5,6 +5,10 @@ use macroquad::audio::{PlaySoundParams, Sound, load_sound_from_bytes, play_sound
 pub struct AudioBank {
     pub eat: Option<Sound>,
     pub bonus: Option<Sound>,
+    pub powerup: Option<Sound>,
+    pub portal: Option<Sound>,
+    pub scissors: Option<Sound>,
+    pub slowmo: Option<Sound>,
     pub turn: Option<Sound>,
     pub crash: Option<Sound>,
     pub win: Option<Sound>,
@@ -14,19 +18,17 @@ pub struct AudioBank {
 
 impl AudioBank {
     pub async fn init(muted: bool) -> Self {
-        let eat = load_sound_from_bytes(&synth_eat_wav()).await.ok();
-        let bonus = load_sound_from_bytes(&synth_bonus_wav()).await.ok();
-        let turn = load_sound_from_bytes(&synth_turn_wav()).await.ok();
-        let crash = load_sound_from_bytes(&synth_crash_wav()).await.ok();
-        let win = load_sound_from_bytes(&synth_win_wav()).await.ok();
-        let toggle = load_sound_from_bytes(&synth_toggle_wav()).await.ok();
         Self {
-            eat,
-            bonus,
-            turn,
-            crash,
-            win,
-            toggle,
+            eat: load_sound_from_bytes(&synth_eat_wav()).await.ok(),
+            bonus: load_sound_from_bytes(&synth_bonus_wav()).await.ok(),
+            powerup: load_sound_from_bytes(&synth_powerup_wav()).await.ok(),
+            portal: load_sound_from_bytes(&synth_portal_wav()).await.ok(),
+            scissors: load_sound_from_bytes(&synth_scissors_wav()).await.ok(),
+            slowmo: load_sound_from_bytes(&synth_slowmo_wav()).await.ok(),
+            turn: load_sound_from_bytes(&synth_turn_wav()).await.ok(),
+            crash: load_sound_from_bytes(&synth_crash_wav()).await.ok(),
+            win: load_sound_from_bytes(&synth_win_wav()).await.ok(),
+            toggle: load_sound_from_bytes(&synth_toggle_wav()).await.ok(),
             muted,
         }
     }
@@ -108,6 +110,90 @@ fn synth_bonus_wav() -> Vec<u8> {
             let s = (TAU * freq * t).sin() * 0.7 + (TAU * freq * 2.0 * t).sin() * 0.3;
             out[pos] += s * env * 0.4;
         }
+    }
+    encode_wav_mono_i16(sr, &out)
+}
+
+fn synth_powerup_wav() -> Vec<u8> {
+    let sr = 44_100u32;
+    let notes = [440.0f32, 554.37, 659.25, 880.0];
+    let step = 0.055;
+    let total = (sr as f32 * (step * notes.len() as f32 + 0.22)) as usize;
+    let mut out = vec![0.0f32; total];
+    for (idx, &freq) in notes.iter().enumerate() {
+        let start = (idx as f32 * step * sr as f32) as usize;
+        let len = (0.20 * sr as f32) as usize;
+        for j in 0..len {
+            let pos = start + j;
+            if pos >= total {
+                break;
+            }
+            let t = j as f32 / sr as f32;
+            let env = (-t * 12.0).exp() * (t / 0.005).min(1.0);
+            let s = (TAU * freq * t).sin() * 0.65 + (TAU * freq * 3.0 * t).sin() * 0.2;
+            out[pos] += s * env * 0.42;
+        }
+    }
+    encode_wav_mono_i16(sr, &out)
+}
+
+fn synth_portal_wav() -> Vec<u8> {
+    let sr = 44_100u32;
+    let dur = 0.20;
+    let n = (sr as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / sr as f32;
+        let prog = t / dur;
+        let freq = 260.0 + 680.0 * (prog * std::f32::consts::PI).sin();
+        phase += TAU * freq / sr as f32;
+        let env = (prog * std::f32::consts::PI).sin().powf(0.8);
+        let wave = phase.sin() * 0.7 + (phase * 1.5).sin() * 0.3;
+        out.push(wave * env * 0.42);
+    }
+    encode_wav_mono_i16(sr, &out)
+}
+
+fn synth_scissors_wav() -> Vec<u8> {
+    let sr = 44_100u32;
+    let dur = 0.14;
+    let n = (sr as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    let mut lfsr: u32 = 0xBEEF;
+    for i in 0..n {
+        let t = i as f32 / sr as f32;
+        let bit = (lfsr ^ (lfsr >> 2) ^ (lfsr >> 3) ^ (lfsr >> 5)) & 1;
+        lfsr = (lfsr >> 1) | (bit << 15);
+        let noise = ((lfsr & 0xFF) as f32 / 127.5) - 1.0;
+
+        // Два коротких металлических щелчка
+        let pulse1 = (-(t * 55.0)).exp();
+        let pulse2 = if t > 0.055 {
+            (-((t - 0.055) * 60.0)).exp()
+        } else {
+            0.0
+        };
+        let env = (pulse1 + pulse2).min(1.0);
+        let ring = (TAU * 1950.0 * t).sin() * 0.5 + (TAU * 2850.0 * t).sin() * 0.3;
+        out.push((ring + noise * 0.35) * env * 0.42);
+    }
+    encode_wav_mono_i16(sr, &out)
+}
+
+fn synth_slowmo_wav() -> Vec<u8> {
+    let sr = 44_100u32;
+    let dur = 0.34;
+    let n = (sr as f32 * dur) as usize;
+    let mut out = Vec::with_capacity(n);
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / sr as f32;
+        let prog = t / dur;
+        let freq = 520.0 * (0.28f32).powf(prog);
+        phase += TAU * freq / sr as f32;
+        let env = (1.0 - prog).powf(1.2) * (t / 0.01).min(1.0);
+        out.push((phase.sin() * 0.75 + (phase * 0.5).sin() * 0.25) * env * 0.48);
     }
     encode_wav_mono_i16(sr, &out)
 }
