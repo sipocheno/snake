@@ -3,28 +3,33 @@ mod audio;
 mod fx;
 mod game;
 mod grid;
+mod input;
 mod lighting;
 mod map;
 mod postfx;
 mod render;
+mod replay;
+mod rng;
 mod storage;
 mod theme;
 mod types;
+mod vector_font;
 
 use macroquad::prelude::*;
 
 use crate::audio::AudioBank;
 use crate::game::Game;
+use crate::input::InputManager;
 use crate::lighting::Lighting2D;
 use crate::postfx::PostFx;
-use crate::render::draw_game;
+use crate::render::{draw_debug_overlay, draw_game};
 use crate::storage::SaveData;
 
 fn window_conf() -> Conf {
     Conf {
         window_title: "Neon Snake".to_owned(),
-        window_width: 760,
-        window_height: 840,
+        window_width: 780,
+        window_height: 860,
         high_dpi: true,
         sample_count: 4,
         ..Default::default()
@@ -33,17 +38,17 @@ fn window_conf() -> Conf {
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    rand::srand(miniquad::date::now().to_bits());
-
     let save = SaveData::load();
-    let mut audio = AudioBank::init(save.muted).await;
-    let mut game = Game::from_save(&save);
+    let mut audio = AudioBank::init(save.muted, save.music_enabled).await;
+    let mut input = InputManager::new();
+    let mut game = Game::from_save(save);
     let mut postfx = PostFx::new();
     let mut lighting = Lighting2D::new(&game.map, game.map_version);
 
     loop {
-        game.handle_input(&mut audio);
-        game.update(get_frame_time(), &audio);
+        let pad = input.poll_gamepad();
+        game.handle_input(&mut audio, &pad);
+        game.update(get_frame_time(), &mut audio);
         lighting.sync_map(&game.map, game.map_version);
 
         postfx.begin_scene(game.postfx_mode, game.theme.dynamic_bg());
@@ -54,6 +59,9 @@ async fn main() {
             game.fx.shake,
             game.slowmo_factor(),
         );
+
+        // Debug-оверлей рисуется поверх композита, чтобы SDF и миниатюры Bloom были без искажений
+        draw_debug_overlay(&game, &lighting, &postfx);
 
         next_frame().await;
     }

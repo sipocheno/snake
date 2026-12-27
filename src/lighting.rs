@@ -52,7 +52,8 @@ uniform vec4 u_l5_geom;
 uniform vec3 u_l5_col;
 
 float sample_sdf(vec2 gp) {
-    vec2 suv = clamp(gp / vec2(20.0, 20.0), vec2(0.004), vec2(0.996));
+    // Точный clamp по половине текселя 80x80 (0.5 / 80.0 = 0.00625)
+    vec2 suv = clamp(gp / vec2(20.0, 20.0), vec2(0.00625), vec2(0.99375));
     float enc = texture2D(Texture, suv).r;
     return enc * 10.0 - 2.0;
 }
@@ -67,7 +68,7 @@ float cast_shadow(vec2 ro, vec2 light_pos) {
     float t = 0.14;
     float shadow = 1.0;
 
-    for (int i = 0; i < 22; i++) {
+    for (int i = 0; i < 24; i++) {
         if (t >= max_dist - 0.14) {
             break;
         }
@@ -133,7 +134,7 @@ void main() {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Light2D {
-    pub pos: Vec2, // в координатах сетки [0..20]
+    pub pos: Vec2,
     pub radius: f32,
     pub intensity: f32,
     pub color: Color,
@@ -159,7 +160,9 @@ pub struct Lighting2D {
 
 impl Lighting2D {
     pub fn new(map: &GameMap, map_version: u64) -> Self {
-        let (sdf_tex, has_obstacles) = bake_sdf_texture(map);
+        let (img, has_obstacles) = bake_sdf_image(map);
+        let sdf_tex = Texture2D::from_image(&img);
+        sdf_tex.set_filter(FilterMode::Linear);
         let material = compile_lighting_material();
         Self {
             sdf_tex,
@@ -169,13 +172,18 @@ impl Lighting2D {
         }
     }
 
+    /// Обновляет SDF-текстуру на месте (без утечек VRAM при перегенерации и переключении лазеров).
     pub fn sync_map(&mut self, map: &GameMap, map_version: u64) {
         if map_version != self.synced_version {
-            let (tex, has_obs) = bake_sdf_texture(map);
-            self.sdf_tex = tex;
+            let (img, has_obs) = bake_sdf_image(map);
+            self.sdf_tex.update(&img);
             self.has_obstacles = has_obs;
             self.synced_version = map_version;
         }
+    }
+
+    pub fn sdf_texture(&self) -> &Texture2D {
+        &self.sdf_tex
     }
 
     pub fn draw_lit_floor(
@@ -267,11 +275,12 @@ fn compile_lighting_material() -> Option<Material> {
     .ok()
 }
 
-fn bake_sdf_texture(map: &GameMap) -> (Texture2D, bool) {
+fn bake_sdf_image(map: &GameMap) -> (Image, bool) {
     let mut obs_centers: Vec<(f32, f32)> = Vec::new();
     for y in 0..GRID_HEIGHT {
         for x in 0..GRID_WIDTH {
-            if map.obstacles[(y * GRID_WIDTH + x) as usize] {
+            let idx = (y * GRID_WIDTH + x) as usize;
+            if map.obstacles[idx] || map.active_lasers[idx] {
                 obs_centers.push((x as f32 + 0.5, y as f32 + 0.5));
             }
         }
@@ -305,9 +314,7 @@ fn bake_sdf_texture(map: &GameMap) -> (Texture2D, bool) {
         }
     }
 
-    let tex = Texture2D::from_image(&img);
-    tex.set_filter(FilterMode::Linear);
-    (tex, has_obstacles)
+    (img, has_obstacles)
 }
 
 fn draw_plain_checkerboard(layout: &BoardLayout, palette: &ThemePalette) {

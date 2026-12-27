@@ -1,12 +1,14 @@
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::rng::DetRng;
+
 pub const GRID_WIDTH: i32 = 20;
 pub const GRID_HEIGHT: i32 = 20;
 pub const TOTAL_CELLS: usize = (GRID_WIDTH * GRID_HEIGHT) as usize;
 
-pub const HUD_HEIGHT: f32 = 72.0;
-pub const FOOTER_HEIGHT: f32 = 30.0;
+pub const HUD_HEIGHT: f32 = 76.0;
+pub const FOOTER_HEIGHT: f32 = 34.0;
 pub const BOARD_PADDING: f32 = 20.0;
 
 pub const COMBO_WINDOW: f32 = 4.6;
@@ -24,7 +26,9 @@ pub const PHASE_DURATION: f32 = 5.0;
 pub const MAGNET_DURATION: f32 = 7.0;
 pub const MAGNET_RANGE: i32 = 5;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub const ROGUELITE_WAVE_APPLES: u32 = 6;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Point {
     pub x: i32,
     pub y: i32,
@@ -38,9 +42,21 @@ impl Point {
     pub const fn to_index(self) -> usize {
         (self.y * GRID_WIDTH + self.x) as usize
     }
+
+    pub const fn from_index(idx: usize) -> Self {
+        let i = idx as i32;
+        Self {
+            x: i % GRID_WIDTH,
+            y: i / GRID_WIDTH,
+        }
+    }
+
+    pub const fn in_bounds(self) -> bool {
+        self.x >= 0 && self.x < GRID_WIDTH && self.y >= 0 && self.y < GRID_HEIGHT
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Direction {
     Up,
     Down,
@@ -80,6 +96,14 @@ pub enum SpeedPreset {
 }
 
 impl SpeedPreset {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Chill => Self::Classic,
+            Self::Classic => Self::Turbo,
+            Self::Turbo => Self::Chill,
+        }
+    }
+
     pub const fn initial_tick(self) -> f32 {
         match self {
             Self::Chill => 0.165,
@@ -148,13 +172,17 @@ pub enum GameMode {
     #[default]
     Solo,
     VsAi,
+    Local2P,
+    Roguelite,
 }
 
 impl GameMode {
-    pub const fn toggle(self) -> Self {
+    pub const fn next(self) -> Self {
         match self {
             Self::Solo => Self::VsAi,
-            Self::VsAi => Self::Solo,
+            Self::VsAi => Self::Local2P,
+            Self::Local2P => Self::Roguelite,
+            Self::Roguelite => Self::Solo,
         }
     }
 
@@ -162,7 +190,22 @@ impl GameMode {
         match self {
             Self::Solo => "SOLO",
             Self::VsAi => "PLAYER VS AI",
+            Self::Local2P => "2P LOCAL",
+            Self::Roguelite => "ROGUELITE",
         }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Solo => "SOLO",
+            Self::VsAi => "VS AI",
+            Self::Local2P => "2P",
+            Self::Roguelite => "ROGUE",
+        }
+    }
+
+    pub const fn has_second_snake(self) -> bool {
+        matches!(self, Self::VsAi | Self::Local2P)
     }
 }
 
@@ -190,6 +233,14 @@ impl MapMode {
             Self::WarpArena => "WALLS + PORTALS",
         }
     }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Obstacles => "WALLS",
+            Self::WarpArena => "WARP",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
@@ -212,8 +263,74 @@ impl PostFxMode {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Bloom => "BLOOM",
-            Self::CrtBloom => "CRT + BLOOM",
+            Self::CrtBloom => "CRT+BLOOM",
             Self::Off => "OFF",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum ThemeId {
+    #[default]
+    CyberNeon,
+    Synthwave,
+    Matrix,
+    Gruvbox,
+    GameBoy,
+}
+
+impl ThemeId {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::CyberNeon => Self::Synthwave,
+            Self::Synthwave => Self::Matrix,
+            Self::Matrix => Self::Gruvbox,
+            Self::Gruvbox => Self::GameBoy,
+            Self::GameBoy => Self::CyberNeon,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CyberNeon => "CYBER NEON",
+            Self::Synthwave => "SYNTHWAVE",
+            Self::Matrix => "MATRIX",
+            Self::Gruvbox => "GRUVBOX",
+            Self::GameBoy => "GAMEBOY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum AiStrategy {
+    #[default]
+    Hamiltonian,
+    AStarTailSafe,
+    Voronoi,
+}
+
+impl AiStrategy {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Hamiltonian => Self::AStarTailSafe,
+            Self::AStarTailSafe => Self::Voronoi,
+            Self::Voronoi => Self::Hamiltonian,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hamiltonian => "HAMILTONIAN+",
+            Self::AStarTailSafe => "A* TAIL-SAFE",
+            Self::Voronoi => "VORONOI CTRL",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Hamiltonian => "HAMIL",
+            Self::AStarTailSafe => "A*SAFE",
+            Self::Voronoi => "VORONOI",
         }
     }
 }
@@ -223,6 +340,8 @@ pub enum GameState {
     Menu,
     Playing,
     Paused,
+    PerkSelect,
+    Replay,
     GameOver,
     Won,
 }
@@ -233,13 +352,17 @@ pub enum MatchOutcome {
     SoloWin,
     PlayerWinRivalCrash,
     AiWinPlayerCrash,
+    P1WinP2Crash,
+    P2WinP1Crash,
     DrawHeadOn,
     ScoreWinPlayer,
     ScoreWinAi,
+    ScoreWinP1,
+    ScoreWinP2,
     ScoreDraw,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum PowerUpKind {
     SlowMo,
     Phase,
@@ -248,8 +371,8 @@ pub enum PowerUpKind {
 }
 
 impl PowerUpKind {
-    pub fn random() -> Self {
-        match rand::gen_range(0, 4) {
+    pub fn random(rng: &mut DetRng) -> Self {
+        match rng.usize(0..4) {
             0 => Self::SlowMo,
             1 => Self::Phase,
             2 => Self::Scissors,
@@ -276,6 +399,111 @@ impl PowerUpKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum PerkKind {
+    ComboExtender,
+    OverclockScore,
+    PowerSurge,
+    LaserGrid,
+    ArenaCompression,
+    PhaseMaster,
+}
+
+impl PerkKind {
+    pub const ALL: [Self; 6] = [
+        Self::ComboExtender,
+        Self::OverclockScore,
+        Self::PowerSurge,
+        Self::LaserGrid,
+        Self::ArenaCompression,
+        Self::PhaseMaster,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::ComboExtender => "HYPER FLOW",
+            Self::OverclockScore => "OVERCLOCK",
+            Self::PowerSurge => "POWER SURGE",
+            Self::LaserGrid => "LASER HAZARD",
+            Self::ArenaCompression => "SHRINK ZONE",
+            Self::PhaseMaster => "GHOST CORE",
+        }
+    }
+
+    pub const fn reward_text(self) -> &'static str {
+        match self {
+            Self::ComboExtender => "+2.2S COMBO  +15% PTS",
+            Self::OverclockScore => "+45% COMBO POINTS",
+            Self::PowerSurge => "+45% BUFFS  +30% DUR",
+            Self::LaserGrid => "+30% PTS  +120 BONUS",
+            Self::ArenaCompression => "+50% PTS  TRIM -3",
+            Self::PhaseMaster => "+2.5S PHASE + INSTANT",
+        }
+    }
+
+    pub const fn risk_text(self) -> &'static str {
+        match self {
+            Self::ComboExtender => "RISK: +8% SPEED",
+            Self::OverclockScore => "RISK: +14% SPEED",
+            Self::PowerSurge => "RISK: +2 WALL BLOCKS",
+            Self::LaserGrid => "RISK: +LASER BARRIER",
+            Self::ArenaCompression => "RISK: ARENA SHRINKS",
+            Self::PhaseMaster => "RISK: +6% SPD  -TTL",
+        }
+    }
+
+    pub const fn color(self) -> Color {
+        match self {
+            Self::ComboExtender => Color::from_rgba(52, 211, 153, 255),
+            Self::OverclockScore => Color::from_rgba(251, 191, 36, 255),
+            Self::PowerSurge => Color::from_rgba(244, 114, 182, 255),
+            Self::LaserGrid => Color::from_rgba(248, 113, 113, 255),
+            Self::ArenaCompression => Color::from_rgba(192, 132, 252, 255),
+            Self::PhaseMaster => Color::from_rgba(56, 189, 248, 255),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RogueliteMods {
+    pub wave: u32,
+    pub combo_window_bonus: f32,
+    pub score_mult: f32,
+    pub combo_score_mult: f32,
+    pub speed_mult: f32,
+    pub powerup_spawn_mult: f32,
+    pub buff_dur_mult: f32,
+    pub bonus_ttl_mult: f32,
+    pub shrink_rings: i32,
+    pub picked_perks: Vec<PerkKind>,
+    pub offered_perks: [PerkKind; 3],
+    pub selected_offer: usize,
+}
+
+impl Default for RogueliteMods {
+    fn default() -> Self {
+        Self {
+            wave: 1,
+            combo_window_bonus: 0.0,
+            score_mult: 1.0,
+            combo_score_mult: 1.0,
+            speed_mult: 1.0,
+            powerup_spawn_mult: 1.0,
+            buff_dur_mult: 1.0,
+            bonus_ttl_mult: 1.0,
+            shrink_rings: 0,
+            picked_perks: Vec::new(),
+            offered_perks: [
+                PerkKind::ComboExtender,
+                PerkKind::OverclockScore,
+                PerkKind::PowerSurge,
+            ],
+            selected_offer: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct PowerUpItem {
     pub pos: Point,
     pub kind: PowerUpKind,
@@ -283,10 +511,103 @@ pub struct PowerUpItem {
     pub max_ttl: f32,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct BonusFood {
     pub pos: Point,
     pub ttl: f32,
     pub max_ttl: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct RunSample {
+    pub elapsed: f32,
+    pub score: u32,
+    pub speed_cps: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RunStats {
+    pub elapsed: f32,
+    pub apples_eaten: u32,
+    pub max_combo: u32,
+    pub max_length: usize,
+    pub peak_fill_pct: f32,
+    pub powerups_collected: u32,
+    pub bonuses_collected: u32,
+    pub perks_picked: u32,
+    pub sample_accum: f32,
+    pub samples: Vec<RunSample>,
+}
+
+impl RunStats {
+    pub fn avg_sec_per_apple(&self) -> f32 {
+        if self.apples_eaten == 0 {
+            0.0
+        } else {
+            self.elapsed / self.apples_eaten as f32
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReplayInput {
+    Dir(Direction),
+    Boost(bool),
+    PickPerk(u8),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ReplayEvent {
+    pub tick: u64,
+    pub actor: u8, // 0 = P1, 1 = P2
+    pub input: ReplayInput,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct GhostStep {
+    pub head: Point,
+    pub grew: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReplayData {
+    pub seed: u64,
+    pub game_mode: GameMode,
+    pub map_mode: MapMode,
+    pub wall_mode: WallMode,
+    pub speed_preset: SpeedPreset,
+    pub lasers_enabled: bool,
+    pub ai_enabled: bool,
+    pub ai_strategy: AiStrategy,
+    pub final_score: u32,
+    pub total_ticks: u64,
+    pub events: Vec<ReplayEvent>,
+    pub ghost_steps: Vec<GhostStep>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DebugOverlay {
+    pub enabled: bool,
+    /// 0 = none, 1 = Hamiltonian cycle, 2 = flood-fill heatmap
+    pub board_layer: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct UiRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl UiRect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn contains(&self, p: Vec2) -> bool {
+        p.x >= self.x && p.x <= self.x + self.w && p.y >= self.y && p.y <= self.y + self.h
+    }
 }
 
 pub struct BoardLayout {
@@ -301,13 +622,13 @@ impl BoardLayout {
     pub fn compute(shake_offset: Vec2) -> Self {
         let sw = screen_width();
         let sh = screen_height();
-        let avail_w = sw - BOARD_PADDING * 2.0;
-        let avail_h = sh - HUD_HEIGHT - FOOTER_HEIGHT - BOARD_PADDING * 2.0;
+        let avail_w = (sw - BOARD_PADDING * 2.0).max(160.0);
+        let avail_h = (sh - HUD_HEIGHT - FOOTER_HEIGHT - BOARD_PADDING * 2.0).max(160.0);
 
         let cell = (avail_w / GRID_WIDTH as f32)
             .min(avail_h / GRID_HEIGHT as f32)
             .floor()
-            .max(10.0);
+            .max(8.0);
 
         let board_w = cell * GRID_WIDTH as f32;
         let board_h = cell * GRID_HEIGHT as f32;
@@ -393,35 +714,4 @@ pub fn lerp_color(a: Color, b: Color, t: f32) -> Color {
 
 pub fn with_alpha(c: Color, alpha: f32) -> Color {
     Color::new(c.r, c.g, c.b, alpha.clamp(0.0, 1.0))
-}
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
-pub enum ThemeId {
-    #[default]
-    CyberNeon,
-    Synthwave,
-    Matrix,
-    Gruvbox,
-    GameBoy,
-}
-
-impl ThemeId {
-    pub const fn next(self) -> Self {
-        match self {
-            Self::CyberNeon => Self::Synthwave,
-            Self::Synthwave => Self::Matrix,
-            Self::Matrix => Self::Gruvbox,
-            Self::Gruvbox => Self::GameBoy,
-            Self::GameBoy => Self::CyberNeon,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::CyberNeon => "CYBER NEON",
-            Self::Synthwave => "SYNTHWAVE",
-            Self::Matrix => "MATRIX",
-            Self::Gruvbox => "GRUVBOX",
-            Self::GameBoy => "GAMEBOY",
-        }
-    }
 }

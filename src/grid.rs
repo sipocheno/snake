@@ -11,6 +11,7 @@ const K_ANCHOR: f32 = 54.0;
 const K_SPRING: f32 = 42.0;
 const DAMPING: f32 = 5.6;
 const MAX_DISPLACEMENT: f32 = 1.05;
+const SLEEP_EPS_SQ: f32 = 1.0e-5;
 
 struct SpringNode {
     pos: Vec2,
@@ -22,6 +23,8 @@ struct SpringNode {
 pub struct SpringGrid {
     nodes: Vec<SpringNode>,
     forces: Vec<Vec2>,
+    disp_cache: Vec<f32>,
+    active: bool,
 }
 
 impl SpringGrid {
@@ -45,6 +48,8 @@ impl SpringGrid {
         Self {
             nodes,
             forces: vec![Vec2::ZERO; NODE_COUNT],
+            disp_cache: vec![0.0; NODE_COUNT],
+            active: false,
         }
     }
 
@@ -53,12 +58,13 @@ impl SpringGrid {
             n.pos = n.anchor;
             n.vel = Vec2::ZERO;
         }
+        self.disp_cache.fill(0.0);
+        self.active = false;
     }
 
-    /// Радиальный импульс в координатах сетки `[0..20]`.
-    /// Положительный `force` — взрыв наружу, отрицательный — втягивание (портал).
     pub fn apply_explosive_force(&mut self, center: Vec2, force: f32, radius: f32) {
         let r2 = radius * radius;
+        let mut touched = false;
         for n in &mut self.nodes {
             if n.inv_mass == 0.0 {
                 continue;
@@ -70,13 +76,17 @@ impl SpringGrid {
                 let falloff = (1.0 - dist / radius).powf(1.4);
                 let impulse = (diff / dist) * (force * falloff);
                 n.vel += impulse * n.inv_mass;
+                touched = true;
             }
+        }
+        if touched {
+            self.active = true;
         }
     }
 
-    /// Направленная волна (кильватер за головой и ускорением змейки).
     pub fn apply_directional_force(&mut self, center: Vec2, dir_force: Vec2, radius: f32) {
         let r2 = radius * radius;
+        let mut touched = false;
         for n in &mut self.nodes {
             if n.inv_mass == 0.0 {
                 continue;
@@ -85,29 +95,37 @@ impl SpringGrid {
             if d2 < r2 {
                 let falloff = (1.0 - d2.sqrt() / radius).powf(1.3);
                 n.vel += dir_force * (falloff * n.inv_mass);
+                touched = true;
             }
+        }
+        if touched {
+            self.active = true;
         }
     }
 
     pub fn update(&mut self, dt: f32) {
+        if !self.active {
+            return;
+        }
+
         let dt = dt.min(0.033);
         let sub_dt = dt * 0.5;
         let rest = 1.0 / SUBDIV as f32;
+        let mut max_motion_sq = 0.0f32;
 
         for _ in 0..2 {
             self.forces.fill(Vec2::ZERO);
 
-            // 1. Возврат к узлу покоя
             for (i, n) in self.nodes.iter().enumerate() {
                 if n.inv_mass > 0.0 {
                     self.forces[i] += (n.anchor - n.pos) * K_ANCHOR;
                 }
             }
 
-            // 2. Структурные пружины (горизонтальные и вертикальные)
             for r in 0..ROWS {
+                let row_base = r * COLS;
                 for c in 0..COLS {
-                    let i = r * COLS + c;
+                    let i = row_base + c;
                     if c + 1 < COLS {
                         let j = i + 1;
                         let delta = self.nodes[j].pos - self.nodes[i].pos;
@@ -125,8 +143,8 @@ impl SpringGrid {
                 }
             }
 
-            // 3. Интегрирование с экспоненциальным затуханием
             let damp = (-DAMPING * sub_dt).exp();
+            max_motion_sq = 0.0;
             for (i, n) in self.nodes.iter_mut().enumerate() {
                 if n.inv_mass == 0.0 {
                     continue;
@@ -136,15 +154,55 @@ impl SpringGrid {
                 n.pos += n.vel * sub_dt;
 
                 let offset = n.pos - n.anchor;
-                if offset.length_squared() > MAX_DISPLACEMENT * MAX_DISPLACEMENT {
+                let off_sq = offset.length_squared();
+                if off_sq > MAX_DISPLACEMENT * MAX_DISPLACEMENT {
                     n.pos = n.anchor + offset.normalize() * MAX_DISPLACEMENT;
                     n.vel *= 0.6;
+                    max_motion_sq = max_motion_sq.max(MAX_DISPLACEMENT * MAX_DISPLACEMENT);
+                } else {
+                    max_motion_sq = max_motion_sq.max(off_sq + n.vel.length_squared() * 0.04);
                 }
+            }
+        }
+
+        if max_motion_sq < SLEEP_EPS_SQ {
+            self.reset();
+        } else {
+            for (i, n) in self.nodes.iter().enumerate() {
+                let d2 = (n.pos - n.anchor).length_squared();
+                self.disp_cache[i] = if d2 > SLEEP_EPS_SQ { d2.sqrt() } else { 0.0 };
             }
         }
     }
 
     pub fn draw(&self, layout: &BoardLayout, base_col: Color, hot_col: Color) {
+        if !self.active {
+            // Быстрый путь: 42 линии вместо 1680, когда сетка в покое
+            for r in 0..=GRID_HEIGHT {
+                let y = layout.origin_y + r as f32 * layout.cell;
+                draw_line(
+                    layout.origin_x,
+                    y,
+                    layout.origin_x + layout.board_w,
+                    y,
+                    1.0,
+                    base_col,
+                );
+            }
+            for c in 0..=GRID_WIDTH {
+                let x = layout.origin_x + c as f32 * layout.cell;
+                draw_line(
+                    x,
+                    layout.origin_y,
+                    x,
+                    layout.origin_y + layout.board_h,
+                    1.0,
+                    base_col,
+                );
+            }
+            return;
+        }
+
         let to_screen = |p: Vec2| -> Vec2 {
             vec2(
                 layout.origin_x + p.x * layout.cell,
@@ -152,21 +210,51 @@ impl SpringGrid {
             )
         };
 
-        // Горизонтальные линии по границам клеток с плавным изгибом через подузлы
+        // Горизонтальные линии: невозмущённые ряды рисуются за 1 вызов
         for r in (0..ROWS).step_by(SUBDIV) {
+            let row_base = r * COLS;
+            let row_disturbed = (0..COLS).any(|c| self.disp_cache[row_base + c] > 0.0);
+            if !row_disturbed {
+                let p1 = to_screen(self.nodes[row_base].anchor);
+                let p2 = to_screen(self.nodes[row_base + COLS - 1].anchor);
+                draw_line(p1.x, p1.y, p2.x, p2.y, 1.0, base_col);
+                continue;
+            }
             for c in 0..COLS - 1 {
-                let a = &self.nodes[r * COLS + c];
-                let b = &self.nodes[r * COLS + c + 1];
-                draw_spring_segment(a, b, to_screen, base_col, hot_col);
+                let i = row_base + c;
+                draw_spring_segment(
+                    &self.nodes[i],
+                    &self.nodes[i + 1],
+                    self.disp_cache[i],
+                    self.disp_cache[i + 1],
+                    to_screen,
+                    base_col,
+                    hot_col,
+                );
             }
         }
 
-        // Вертикальные линии по границам клеток
+        // Вертикальные линии: невозмущённые столбцы рисуются за 1 вызов
         for c in (0..COLS).step_by(SUBDIV) {
+            let col_disturbed = (0..ROWS).any(|r| self.disp_cache[r * COLS + c] > 0.0);
+            if !col_disturbed {
+                let p1 = to_screen(self.nodes[c].anchor);
+                let p2 = to_screen(self.nodes[(ROWS - 1) * COLS + c].anchor);
+                draw_line(p1.x, p1.y, p2.x, p2.y, 1.0, base_col);
+                continue;
+            }
             for r in 0..ROWS - 1 {
-                let a = &self.nodes[r * COLS + c];
-                let b = &self.nodes[(r + 1) * COLS + c];
-                draw_spring_segment(a, b, to_screen, base_col, hot_col);
+                let i = r * COLS + c;
+                let j = (r + 1) * COLS + c;
+                draw_spring_segment(
+                    &self.nodes[i],
+                    &self.nodes[j],
+                    self.disp_cache[i],
+                    self.disp_cache[j],
+                    to_screen,
+                    base_col,
+                    hot_col,
+                );
             }
         }
     }
@@ -175,20 +263,27 @@ impl SpringGrid {
 fn draw_spring_segment(
     a: &SpringNode,
     b: &SpringNode,
+    da: f32,
+    db: f32,
     to_screen: impl Fn(Vec2) -> Vec2,
     base_col: Color,
     hot_col: Color,
 ) {
-    let disp = ((a.pos - a.anchor).length() + (b.pos - b.anchor).length()) * 0.5;
-    let energy = (disp * 2.6).clamp(0.0, 1.0);
+    let disp = (da + db) * 0.5;
+    let p1 = to_screen(a.pos);
+    let p2 = to_screen(b.pos);
 
+    if disp <= 0.0001 {
+        draw_line(p1.x, p1.y, p2.x, p2.y, 1.0, base_col);
+        return;
+    }
+
+    let energy = (disp * 2.6).clamp(0.0, 1.0);
     let col = lerp_color(
         base_col,
         with_alpha(hot_col, (base_col.a + 0.65 * energy).min(0.95)),
         energy,
     );
     let thickness = 1.0 + energy * 1.4;
-    let p1 = to_screen(a.pos);
-    let p2 = to_screen(b.pos);
     draw_line(p1.x, p1.y, p2.x, p2.y, thickness, col);
 }

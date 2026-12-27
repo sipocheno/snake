@@ -38,41 +38,55 @@ pub struct FxSystem {
     pub shake: f32,
     pub flash_alpha: f32,
     pub flash_color: Color,
+    /// Отдельный визуальный PRNG, чтобы FX никогда не влиял на детерминизм геймплея.
+    rng: fastrand::Rng,
 }
 
 impl FxSystem {
     pub fn new() -> Self {
         Self {
-            particles: Vec::with_capacity(128),
-            shockwaves: Vec::with_capacity(8),
-            popups: Vec::with_capacity(16),
+            particles: Vec::with_capacity(160),
+            shockwaves: Vec::with_capacity(12),
+            popups: Vec::with_capacity(20),
             shake: 0.0,
             flash_alpha: 0.0,
             flash_color: WHITE,
+            rng: fastrand::Rng::with_seed(0x517C_C1B7_2722_0A95),
         }
+    }
+
+    fn rand_range(&mut self, min: f32, max: f32) -> f32 {
+        min + self.rng.f32() * (max - min)
     }
 
     pub fn spawn_burst(&mut self, pos: Vec2, count: usize, color: Color, max_speed: f32) {
         for _ in 0..count {
-            let angle = rand::gen_range(0.0, TAU);
-            let speed = rand::gen_range(0.6, max_speed);
-            let life = rand::gen_range(0.28, 0.62);
+            let angle = self.rand_range(0.0, TAU);
+            let speed = self.rand_range(0.6, max_speed);
+            let life = self.rand_range(0.28, 0.62);
+            let radius = self.rand_range(0.08, 0.20);
+            let tint = self.rand_range(0.0, 0.35);
             self.particles.push(Particle {
                 pos,
                 vel: vec2(angle.cos() * speed, angle.sin() * speed),
-                radius: rand::gen_range(0.08, 0.20),
+                radius,
                 life,
                 max_life: life,
-                color: lerp_color(color, WHITE, rand::gen_range(0.0, 0.35)),
+                color: lerp_color(color, WHITE, tint),
             });
         }
     }
 
     pub fn spawn_trail(&mut self, pos: Vec2, color: Color) {
+        let ox = self.rand_range(-0.18, 0.18);
+        let oy = self.rand_range(-0.18, 0.18);
+        let vx = self.rand_range(-0.9, 0.9);
+        let vy = self.rand_range(-0.9, 0.9);
+        let radius = self.rand_range(0.08, 0.16);
         self.particles.push(Particle {
-            pos: pos + vec2(rand::gen_range(-0.18, 0.18), rand::gen_range(-0.18, 0.18)),
-            vel: vec2(rand::gen_range(-0.9, 0.9), rand::gen_range(-0.9, 0.9)),
-            radius: rand::gen_range(0.08, 0.16),
+            pos: pos + vec2(ox, oy),
+            vel: vec2(vx, vy),
+            radius,
             life: 0.28,
             max_life: 0.28,
             color,
@@ -110,12 +124,10 @@ impl FxSystem {
         self.flash_alpha = alpha;
     }
 
-    pub fn shake_offset(&self) -> Vec2 {
+    pub fn shake_offset(&mut self) -> Vec2 {
         if self.shake > 0.1 {
-            vec2(
-                rand::gen_range(-self.shake, self.shake),
-                rand::gen_range(-self.shake, self.shake),
-            )
+            let s = self.shake;
+            vec2(self.rand_range(-s, s), self.rand_range(-s, s))
         } else {
             Vec2::ZERO
         }

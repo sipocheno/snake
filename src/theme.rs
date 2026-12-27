@@ -20,6 +20,10 @@ pub struct ThemePalette {
     pub player_tail: Color,
     pub player_glow: Color,
 
+    pub p2_head: Color,
+    pub p2_tail: Color,
+    pub p2_glow: Color,
+
     pub boost_head: Color,
     pub boost_tail: Color,
     pub boost_glow: Color,
@@ -36,6 +40,7 @@ pub struct ThemePalette {
     pub apple_leaf: Color,
     pub bonus: Color,
     pub bonus_core: Color,
+    pub laser: Color,
 
     pub frame_portal_a: Color,
     pub frame_portal_b: Color,
@@ -67,6 +72,10 @@ impl ThemePalette {
                 player_tail: Color::from_rgba(13, 148, 136, 255),
                 player_glow: Color::from_rgba(16, 185, 129, 34),
 
+                p2_head: Color::from_rgba(56, 189, 248, 255),
+                p2_tail: Color::from_rgba(99, 102, 241, 255),
+                p2_glow: Color::from_rgba(56, 189, 248, 38),
+
                 boost_head: Color::from_rgba(56, 189, 248, 255),
                 boost_tail: Color::from_rgba(14, 116, 144, 255),
                 boost_glow: Color::from_rgba(56, 189, 248, 44),
@@ -83,6 +92,7 @@ impl ThemePalette {
                 apple_leaf: Color::from_rgba(74, 222, 128, 255),
                 bonus: Color::from_rgba(251, 191, 36, 255),
                 bonus_core: Color::from_rgba(255, 251, 235, 245),
+                laser: Color::from_rgba(255, 45, 85, 255),
 
                 frame_portal_a: Color::from_rgba(45, 212, 191, 230),
                 frame_portal_b: Color::from_rgba(56, 189, 248, 230),
@@ -91,7 +101,7 @@ impl ThemePalette {
 
                 hud_main: Color::from_rgba(241, 245, 249, 255),
                 hud_muted: Color::from_rgba(148, 163, 184, 255),
-                overlay_bg: Color::from_rgba(10, 14, 22, 206),
+                overlay_bg: Color::from_rgba(10, 14, 22, 212),
             },
             ThemeId::Synthwave => Self {
                 bg: Color::from_rgba(17, 10, 30, 255),
@@ -110,6 +120,10 @@ impl ThemePalette {
                 player_tail: Color::from_rgba(217, 70, 239, 255),
                 player_glow: Color::from_rgba(217, 70, 239, 40),
 
+                p2_head: Color::from_rgba(253, 224, 71, 255),
+                p2_tail: Color::from_rgba(249, 115, 22, 255),
+                p2_glow: Color::from_rgba(253, 224, 71, 42),
+
                 boost_head: Color::from_rgba(253, 224, 71, 255),
                 boost_tail: Color::from_rgba(244, 114, 182, 255),
                 boost_glow: Color::from_rgba(253, 224, 71, 44),
@@ -126,6 +140,7 @@ impl ThemePalette {
                 apple_leaf: Color::from_rgba(34, 211, 238, 255),
                 bonus: Color::from_rgba(253, 224, 71, 255),
                 bonus_core: Color::from_rgba(255, 250, 230, 245),
+                laser: Color::from_rgba(255, 62, 165, 255),
 
                 frame_portal_a: Color::from_rgba(244, 114, 182, 235),
                 frame_portal_b: Color::from_rgba(34, 211, 238, 235),
@@ -134,7 +149,7 @@ impl ThemePalette {
 
                 hud_main: Color::from_rgba(252, 231, 243, 255),
                 hud_muted: Color::from_rgba(196, 152, 218, 255),
-                overlay_bg: Color::from_rgba(15, 8, 28, 210),
+                overlay_bg: Color::from_rgba(15, 8, 28, 216),
             },
             ThemeId::Matrix => Self {
                 bg: Color::from_rgba(5, 13, 8, 255),
@@ -153,6 +168,10 @@ impl ThemePalette {
                 player_tail: Color::from_rgba(21, 128, 61, 255),
                 player_glow: Color::from_rgba(34, 197, 94, 42),
 
+                p2_head: Color::from_rgba(56, 189, 248, 255),
+                p2_tail: Color::from_rgba(14, 116, 144, 255),
+                p2_glow: Color::from_rgba(56, 189, 248, 42),
+
                 boost_head: Color::from_rgba(220, 252, 231, 255),
                 boost_tail: Color::from_rgba(34, 197, 94, 255),
                 boost_glow: Color::from_rgba(134, 239, 172, 48),
@@ -169,6 +188,7 @@ impl ThemePalette {
                 apple_leaf: Color::from_rgba(74, 222, 128, 255),
                 bonus: Color::from_rgba(190, 242, 100, 255),
                 bonus_core: Color::from_rgba(247, 254, 231, 245),
+                laser: Color::from_rgba(239, 68, 68, 255),
 
                 frame_portal_a: Color::from_rgba(74, 222, 128, 230),
                 frame_portal_b: Color::from_rgba(16, 185, 129, 230),
@@ -177,7 +197,7 @@ impl ThemePalette {
 
                 hud_main: Color::from_rgba(220, 252, 231, 255),
                 hud_muted: Color::from_rgba(110, 180, 130, 255),
-                overlay_bg: Color::from_rgba(4, 11, 6, 212),
+                overlay_bg: Color::from_rgba(4, 11, 6, 218),
             },
             ThemeId::Gruvbox => Self {
                 bg: Color::from_rgba(29, 32, 33, 255),
@@ -196,6 +216,10 @@ impl ThemePalette {
                 player_tail: Color::from_rgba(104, 157, 106, 255),
                 player_glow: Color::from_rgba(142, 192, 124, 34),
 
+                p2_head: Color::from_rgba(131, 165, 152, 255),
+                p2_tail: Color::from_rgba(69, 133, 136, 255),
+                p2_glow: Color::from_rgba(131, 165, 152, 42),
+
                 boost_head: Color::from_rgba(131, 165, 152, 255),
                 boost_tail: Color::from_rgba(69, 133, 136, 255),
                 boost_glow: Color::from_rgba(131, 165, 152, 42),
@@ -212,6 +236,7 @@ impl ThemePalette {
                 apple_leaf: Color::from_rgba(184, 187, 38, 255),
                 bonus: Color::from_rgba(250, 189, 47, 255),
                 bonus_core: Color::from_rgba(251, 241, 199, 245),
+                laser: Color::from_rgba(251, 73, 52, 255),
 
                 frame_portal_a: Color::from_rgba(142, 192, 124, 230),
                 frame_portal_b: Color::from_rgba(131, 165, 152, 230),
@@ -220,7 +245,7 @@ impl ThemePalette {
 
                 hud_main: Color::from_rgba(235, 219, 178, 255),
                 hud_muted: Color::from_rgba(168, 153, 132, 255),
-                overlay_bg: Color::from_rgba(24, 26, 27, 212),
+                overlay_bg: Color::from_rgba(24, 26, 27, 218),
             },
             ThemeId::GameBoy => Self {
                 bg: Color::from_rgba(12, 34, 14, 255),
@@ -239,6 +264,10 @@ impl ThemePalette {
                 player_tail: Color::from_rgba(104, 140, 24, 255),
                 player_glow: Color::from_rgba(155, 188, 15, 38),
 
+                p2_head: Color::from_rgba(232, 250, 148, 255),
+                p2_tail: Color::from_rgba(139, 172, 15, 255),
+                p2_glow: Color::from_rgba(232, 250, 148, 42),
+
                 boost_head: Color::from_rgba(208, 232, 92, 255),
                 boost_tail: Color::from_rgba(139, 172, 15, 255),
                 boost_glow: Color::from_rgba(208, 232, 92, 42),
@@ -255,6 +284,7 @@ impl ThemePalette {
                 apple_leaf: Color::from_rgba(139, 172, 15, 255),
                 bonus: Color::from_rgba(232, 250, 148, 255),
                 bonus_core: Color::from_rgba(244, 255, 196, 245),
+                laser: Color::from_rgba(244, 255, 196, 255),
 
                 frame_portal_a: Color::from_rgba(155, 188, 15, 235),
                 frame_portal_b: Color::from_rgba(188, 214, 62, 235),
@@ -263,7 +293,7 @@ impl ThemePalette {
 
                 hud_main: Color::from_rgba(196, 224, 72, 255),
                 hud_muted: Color::from_rgba(124, 160, 44, 255),
-                overlay_bg: Color::from_rgba(10, 28, 12, 214),
+                overlay_bg: Color::from_rgba(10, 28, 12, 218),
             },
         }
     }
@@ -282,6 +312,9 @@ impl ThemePalette {
             player_head: lerp_color(self.player_head, other.player_head, t),
             player_tail: lerp_color(self.player_tail, other.player_tail, t),
             player_glow: lerp_color(self.player_glow, other.player_glow, t),
+            p2_head: lerp_color(self.p2_head, other.p2_head, t),
+            p2_tail: lerp_color(self.p2_tail, other.p2_tail, t),
+            p2_glow: lerp_color(self.p2_glow, other.p2_glow, t),
             boost_head: lerp_color(self.boost_head, other.boost_head, t),
             boost_tail: lerp_color(self.boost_tail, other.boost_tail, t),
             boost_glow: lerp_color(self.boost_glow, other.boost_glow, t),
@@ -295,6 +328,7 @@ impl ThemePalette {
             apple_leaf: lerp_color(self.apple_leaf, other.apple_leaf, t),
             bonus: lerp_color(self.bonus, other.bonus, t),
             bonus_core: lerp_color(self.bonus_core, other.bonus_core, t),
+            laser: lerp_color(self.laser, other.laser, t),
             frame_portal_a: lerp_color(self.frame_portal_a, other.frame_portal_a, t),
             frame_portal_b: lerp_color(self.frame_portal_b, other.frame_portal_b, t),
             frame_solid: lerp_color(self.frame_solid, other.frame_solid, t),
@@ -338,7 +372,6 @@ impl ThemeController {
         self.combo_heat += (target_combo_heat.clamp(0.0, 1.0) - self.combo_heat) * heat_blend;
     }
 
-    /// Возвращает актуальный цвет фона, слегка подогреваемый при высоких комбо.
     pub fn dynamic_bg(&self) -> Color {
         lerp_color(
             self.active.bg,

@@ -162,7 +162,6 @@ void main() {
     vec3 hdr = base + bloom * u_bloom_intensity;
     vec3 col = hdr / (vec3(1.0) + max(hdr - vec3(0.85), vec3(0.0)) * 0.55);
 
-    // Холодный циановый оттенок и лёгкое обесцвечивание при активном Slow-Mo
     if (u_slowmo > 0.001) {
         float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
         vec3 cool = mix(col, vec3(luma) * vec3(0.84, 1.04, 1.18), 0.34 * u_slowmo);
@@ -292,6 +291,7 @@ pub struct PostFx {
     down_mips: Vec<MipTarget>,
     up_mips: Vec<MipTarget>,
     shaders: Option<BloomShaders>,
+    last_mode_active: bool,
 }
 
 impl PostFx {
@@ -304,6 +304,7 @@ impl PostFx {
             down_mips,
             up_mips,
             shaders,
+            last_mode_active: false,
         }
     }
 
@@ -319,14 +320,16 @@ impl PostFx {
 
     pub fn begin_scene(&mut self, mode: PostFxMode, bg: Color) {
         if mode == PostFxMode::Off || self.shaders.is_none() {
+            self.last_mode_active = false;
             set_default_camera();
             clear_background(bg);
             return;
         }
 
+        self.last_mode_active = true;
         self.ensure_targets();
-        let sw = screen_width();
-        let sh = screen_height();
+        let sw = screen_width().max(1.0);
+        let sh = screen_height().max(1.0);
         let mut cam = Camera2D::from_display_rect(Rect::new(0.0, 0.0, sw, sh));
         cam.zoom.y = -cam.zoom.y;
         cam.render_target = Some(self.scene.rt.clone());
@@ -422,6 +425,18 @@ impl PostFx {
             },
         );
         gl_use_default_material();
+    }
+
+    pub fn is_bloom_active(&self) -> bool {
+        self.last_mode_active && self.shaders.is_some()
+    }
+
+    /// Миниатюры пирамиды Dual Kawase Bloom для F2 Debug-оверлея.
+    pub fn debug_mip_textures(&self) -> Vec<(&Texture2D, u32, u32)> {
+        self.down_mips
+            .iter()
+            .map(|m| (&m.rt.texture, m.w, m.h))
+            .collect()
     }
 }
 

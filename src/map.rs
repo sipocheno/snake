@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use macroquad::prelude::*;
 
+use crate::rng::DetRng;
 use crate::types::{
     Direction, GRID_HEIGHT, GRID_WIDTH, GameMode, MapMode, Point, TOTAL_CELLS, WallMode,
     is_cardinal_adjacent, step_point,
@@ -14,61 +15,318 @@ pub struct PortalPair {
     pub color: Color,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LaserState {
+    Off { time_to_active: f32 },
+    Warning { progress: f32, time_to_active: f32 },
+    Active { remaining: f32 },
+}
+
+#[derive(Clone, Debug)]
+pub struct LaserBarrier {
+    pub emitter_a: Point,
+    pub emitter_b: Point,
+    pub cells: Vec<Point>,
+    pub period: f32,
+    pub warn_dur: f32,
+    pub active_dur: f32,
+    pub phase_offset: f32,
+    pub state: LaserState,
+}
+
+impl LaserBarrier {
+    pub fn evaluate(&self, elapsed: f32) -> LaserState {
+        let t = (elapsed + self.phase_offset).rem_euclid(self.period);
+        let off_dur = (self.period - self.warn_dur - self.active_dur).max(0.5);
+        if t < off_dur {
+            LaserState::Off {
+                time_to_active: (off_dur + self.warn_dur) - t,
+            }
+        } else if t < off_dur + self.warn_dur {
+            let into_warn = t - off_dur;
+            LaserState::Warning {
+                progress: (into_warn / self.warn_dur).clamp(0.0, 1.0),
+                time_to_active: (off_dur + self.warn_dur) - t,
+            }
+        } else {
+            LaserState::Active {
+                remaining: (self.period - t).max(0.0),
+            }
+        }
+    }
+}
+
 pub struct GameMap {
     pub obstacles: [bool; TOTAL_CELLS],
+    pub active_lasers: [bool; TOTAL_CELLS],
+    pub warning_lasers: [bool; TOTAL_CELLS],
     pub portals: Vec<PortalPair>,
+    pub lasers: Vec<LaserBarrier>,
     pub mode: MapMode,
+    pub shrink_rings: i32,
 }
 
 impl GameMap {
-    pub fn generate(mode: MapMode, wall_mode: WallMode, game_mode: GameMode) -> Self {
-        if mode == MapMode::Open {
-            return Self {
-                obstacles: [false; TOTAL_CELLS],
-                portals: Vec::new(),
-                mode,
-            };
-        }
-
+    pub fn generate(
+        mode: MapMode,
+        wall_mode: WallMode,
+        game_mode: GameMode,
+        lasers_enabled: bool,
+        rng: &mut DetRng,
+    ) -> Self {
         let spawn_safe = build_spawn_safe_mask(game_mode);
         let seed_point = player_spawn_head(game_mode, mode);
 
         let mut obstacles = [false; TOTAL_CELLS];
-        let mut generated = false;
+        if mode != MapMode::Open {
+            let mut generated = false;
+            for _ in 0..24 {
+                let mut grid = [false; TOTAL_CELLS];
+                place_symmetric_obstacles(&mut grid, &spawn_safe, rng);
+                prune_dead_ends(&mut grid, wall_mode);
 
-        for _attempt in 0..24 {
-            let mut grid = [false; TOTAL_CELLS];
-            place_symmetric_obstacles(&mut grid, &spawn_safe);
-            prune_dead_ends(&mut grid, wall_mode);
+                if is_fully_connected(&grid, seed_point, wall_mode)
+                    && open_cell_count(&grid) >= TOTAL_CELLS - 64
+                {
+                    obstacles = grid;
+                    generated = true;
+                    break;
+                }
+            }
 
-            if is_fully_connected(&grid, seed_point, wall_mode)
-                && open_cell_count(&grid) >= TOTAL_CELLS - 64
-            {
-                obstacles = grid;
-                generated = true;
-                break;
+            if !generated {
+                obstacles = fallback_arena();
             }
         }
 
-        if !generated {
-            obstacles = fallback_arena();
-        }
-
         let portals = if mode == MapMode::WarpArena {
-            place_portal_pairs(&obstacles, &spawn_safe)
+            place_portal_pairs(&obstacles, &spawn_safe, rng)
         } else {
             Vec::new()
         };
 
-        Self {
+        let mut map = Self {
             obstacles,
+            active_lasers: [false; TOTAL_CELLS],
+            warning_lasers: [false; TOTAL_CELLS],
             portals,
+            lasers: Vec::new(),
             mode,
+            shrink_rings: 0,
+        };
+
+        if lasers_enabled {
+            map.spawn_laser_barrier(&spawn_safe, rng, 0.0);
+            if mode != MapMode::Open {
+                map.spawn_laser_barrier(&spawn_safe, rng, 3.6);
+            }
         }
+
+        map
+    }
+
+    pub fn update_lasers(&mut self, elapsed: f32) -> bool {
+        if self.lasers.is_empty() {
+            return false;
+        }
+        let prev_active = self.active_lasers;
+        self.active_lasers.fill(false);
+        self.warning_lasers.fill(false);
+
+        for barrier in &mut self.lasers {
+            let st = barrier.evaluate(elapsed);
+            barrier.state = st;
+            match st {
+                LaserState::Active { .. } => {
+                    for &c in &barrier.cells {
+                        self.active_lasers[c.to_index()] = true;
+                    }
+                }
+                LaserState::Warning { progress, .. } if progress >= 0.35 => {
+                    for &c in &barrier.cells {
+                        self.warning_lasers[c.to_index()] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        prev_active != self.active_lasers
+    }
+
+    /// Добавляет динамический лазерный барьер (используется при старте и в перках Roguelite).
+    pub fn spawn_laser_barrier(
+        &mut self,
+        forbidden: &[bool; TOTAL_CELLS],
+        rng: &mut DetRng,
+        phase_offset: f32,
+    ) -> bool {
+        let mut candidates: Vec<(Point, Point, Vec<Point>)> = Vec::new();
+        let min_b = 2 + self.shrink_rings;
+        let max_w = GRID_WIDTH - 2 - self.shrink_rings;
+        let max_h = GRID_HEIGHT - 2 - self.shrink_rings;
+        if max_w - min_b < 6 || max_h - min_b < 6 {
+            return false;
+        }
+
+        // Горизонтальные и вертикальные лучи длиной 3..5 клеток
+        for horizontal in [true, false] {
+            for len in [4i32, 3] {
+                if horizontal {
+                    for y in min_b..max_h {
+                        for x in min_b..(max_w - len) {
+                            let cells: Vec<Point> =
+                                (0..len).map(|k| Point::new(x + k, y)).collect();
+                            if self.laser_cells_valid(&cells, forbidden) {
+                                candidates.push((
+                                    Point::new(x - 1, y),
+                                    Point::new(x + len, y),
+                                    cells,
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    for x in min_b..max_w {
+                        for y in min_b..(max_h - len) {
+                            let cells: Vec<Point> =
+                                (0..len).map(|k| Point::new(x, y + k)).collect();
+                            if self.laser_cells_valid(&cells, forbidden) {
+                                candidates.push((
+                                    Point::new(x, y - 1),
+                                    Point::new(x, y + len),
+                                    cells,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if candidates.is_empty() {
+            return false;
+        }
+
+        let idx = rng.usize(0..candidates.len());
+        let (emitter_a, emitter_b, cells) = candidates.swap_remove(idx);
+        self.lasers.push(LaserBarrier {
+            emitter_a,
+            emitter_b,
+            cells,
+            period: 7.4,
+            warn_dur: 1.5,
+            active_dur: 2.6,
+            phase_offset,
+            state: LaserState::Off {
+                time_to_active: 3.3,
+            },
+        });
+        true
+    }
+
+    fn laser_cells_valid(&self, cells: &[Point], forbidden: &[bool; TOTAL_CELLS]) -> bool {
+        for &p in cells {
+            if !p.in_bounds()
+                || self.obstacles[p.to_index()]
+                || forbidden[p.to_index()]
+                || self.is_portal(p)
+            {
+                return false;
+            }
+            if self.lasers.iter().any(|l| l.cells.contains(&p)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Добавляет симметричные препятствия во время Roguelite-забега, проверяя связность карты.
+    pub fn add_roguelite_obstacles(
+        &mut self,
+        forbidden: &[bool; TOTAL_CELLS],
+        wall_mode: WallMode,
+        seed_point: Point,
+        rng: &mut DetRng,
+    ) -> bool {
+        for _ in 0..32 {
+            let x = rng.i32((2 + self.shrink_rings)..(GRID_WIDTH / 2));
+            let y = rng.i32((2 + self.shrink_rings)..(GRID_HEIGHT - 2 - self.shrink_rings));
+            let a = Point::new(x, y);
+            let b = mirror_180(a);
+            if a == b {
+                continue;
+            }
+            if forbidden[a.to_index()]
+                || forbidden[b.to_index()]
+                || self.obstacles[a.to_index()]
+                || self.obstacles[b.to_index()]
+                || self.is_portal(a)
+                || self.is_portal(b)
+                || self.is_laser_cell(a)
+                || self.is_laser_cell(b)
+            {
+                continue;
+            }
+
+            let mut candidate = self.obstacles;
+            candidate[a.to_index()] = true;
+            candidate[b.to_index()] = true;
+            if is_fully_connected(&candidate, seed_point, wall_mode)
+                && !creates_dead_end(&candidate, a, wall_mode)
+                && !creates_dead_end(&candidate, b, wall_mode)
+            {
+                self.obstacles = candidate;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Сужает арену на 1 кольцо по периметру (до 2 колец в Roguelite).
+    pub fn shrink_arena_ring(&mut self, forbidden: &[bool; TOTAL_CELLS]) -> bool {
+        if self.shrink_rings >= 2 {
+            return false;
+        }
+        let r = self.shrink_rings;
+        for x in r..(GRID_WIDTH - r) {
+            for y in [r, GRID_HEIGHT - 1 - r] {
+                let p = Point::new(x, y);
+                if !forbidden[p.to_index()] && !self.is_portal(p) {
+                    self.obstacles[p.to_index()] = true;
+                }
+            }
+        }
+        for y in r..(GRID_HEIGHT - r) {
+            for x in [r, GRID_WIDTH - 1 - r] {
+                let p = Point::new(x, y);
+                if !forbidden[p.to_index()] && !self.is_portal(p) {
+                    self.obstacles[p.to_index()] = true;
+                }
+            }
+        }
+        self.shrink_rings += 1;
+        true
     }
 
     pub fn is_obstacle(&self, p: Point) -> bool {
-        self.obstacles[p.to_index()]
+        p.in_bounds() && self.obstacles[p.to_index()]
+    }
+
+    pub fn is_active_laser(&self, p: Point) -> bool {
+        p.in_bounds() && self.active_lasers[p.to_index()]
+    }
+
+    pub fn is_warning_laser(&self, p: Point) -> bool {
+        p.in_bounds() && self.warning_lasers[p.to_index()]
+    }
+
+    pub fn is_laser_cell(&self, p: Point) -> bool {
+        self.lasers.iter().any(|l| l.cells.contains(&p))
+    }
+
+    pub fn is_solid(&self, p: Point) -> bool {
+        self.is_obstacle(p) || self.is_active_laser(p)
     }
 
     pub fn is_portal(&self, p: Point) -> bool {
@@ -87,8 +345,6 @@ impl GameMap {
         None
     }
 
-    /// Проверяет, соответствует ли переход `from -> to` прыжку через парный портал.
-    /// Возвращает `(клетка_входа, клетка_выхода, цвет_портала)`.
     pub fn portal_entry_for_jump(&self, from: Point, to: Point) -> Option<(Point, Point, Color)> {
         for pair in &self.portals {
             if to == pair.b && is_cardinal_adjacent(from, pair.a) {
@@ -101,8 +357,6 @@ impl GameMap {
         None
     }
 
-    /// Выполняет шаг на 1 клетку с учётом границ поля и парных телепортов.
-    /// Возвращает `(конечная_клетка, Option<индекс_портала>)`.
     pub fn step(
         &self,
         from: Point,
@@ -118,7 +372,7 @@ impl GameMap {
     }
 
     pub fn has_features(&self) -> bool {
-        !self.portals.is_empty() || self.obstacles.iter().any(|&o| o)
+        !self.portals.is_empty() || !self.lasers.is_empty() || self.obstacles.iter().any(|&o| o)
     }
 
     pub fn open_cells_total(&self) -> usize {
@@ -127,7 +381,7 @@ impl GameMap {
 }
 
 pub fn player_spawn_head(game_mode: GameMode, map_mode: MapMode) -> Point {
-    if game_mode == GameMode::Solo && map_mode == MapMode::Open {
+    if !game_mode.has_second_snake() && map_mode == MapMode::Open {
         Point::new(GRID_WIDTH / 2, GRID_HEIGHT / 2)
     } else {
         Point::new(5, 5)
@@ -145,15 +399,22 @@ fn mirror_180(p: Point) -> Point {
 fn build_spawn_safe_mask(game_mode: GameMode) -> [bool; TOTAL_CELLS] {
     let mut safe = [false; TOTAL_CELLS];
 
-    // Безопасный коридор игрока: (1..10, 4..7)
+    // Безопасная зона первого игрока (и центр для открытого Solo/Roguelite)
     for y in 4..=7 {
         for x in 1..=10 {
             safe[Point::new(x, y).to_index()] = true;
         }
     }
+    if !game_mode.has_second_snake() {
+        for y in 8..=12 {
+            for x in 5..=14 {
+                safe[Point::new(x, y).to_index()] = true;
+            }
+        }
+    }
 
-    // Симметричный коридор соперника: (9..18, 12..15)
-    if game_mode == GameMode::VsAi {
+    // Симметричная зона второго игрока / AI-соперника
+    if game_mode.has_second_snake() {
         for y in 12..=15 {
             for x in 9..=18 {
                 safe[Point::new(x, y).to_index()] = true;
@@ -164,24 +425,28 @@ fn build_spawn_safe_mask(game_mode: GameMode) -> [bool; TOTAL_CELLS] {
     safe
 }
 
-fn place_symmetric_obstacles(grid: &mut [bool; TOTAL_CELLS], safe: &[bool; TOTAL_CELLS]) {
-    let four_way = rand::gen_range(0, 2) == 0;
+fn place_symmetric_obstacles(
+    grid: &mut [bool; TOTAL_CELLS],
+    safe: &[bool; TOTAL_CELLS],
+    rng: &mut DetRng,
+) {
+    let four_way = rng.bool();
     let shapes = if four_way {
-        rand::gen_range(3, 5)
+        rng.i32(3..5)
     } else {
-        rand::gen_range(5, 8)
+        rng.i32(5..8)
     };
 
     for _ in 0..shapes {
-        let bx = rand::gen_range(2, GRID_WIDTH / 2);
-        let by = rand::gen_range(2, GRID_HEIGHT - 3);
-        let kind = rand::gen_range(0, 4);
+        let bx = rng.i32(2..(GRID_WIDTH / 2));
+        let by = rng.i32(2..(GRID_HEIGHT - 3));
+        let kind = rng.i32(0..4);
 
         let pattern: &[(i32, i32)] = match kind {
-            0 => &[(0, 0), (1, 0), (2, 0)],         // горизонтальный барьер
-            1 => &[(0, 0), (0, 1), (0, 2)],         // вертикальный барьер
-            2 => &[(0, 0), (1, 0), (0, 1)],         // уголок L
-            _ => &[(0, 0), (1, 0), (0, 1), (1, 1)], // колонна 2x2
+            0 => &[(0, 0), (1, 0), (2, 0)],
+            1 => &[(0, 0), (0, 1), (0, 2)],
+            2 => &[(0, 0), (1, 0), (0, 1)],
+            _ => &[(0, 0), (1, 0), (0, 1), (1, 1)],
         };
 
         let mut cells = Vec::with_capacity(16);
@@ -224,8 +489,26 @@ fn place_symmetric_obstacles(grid: &mut [bool; TOTAL_CELLS], safe: &[bool; TOTAL
     }
 }
 
-/// Убирает любые тупики шириной 1 клетку (где у открытой клетки < 2 выходов),
-/// сохраняя центральную симметрию карты.
+fn creates_dead_end(grid: &[bool; TOTAL_CELLS], around: Point, wall_mode: WallMode) -> bool {
+    for dir in Direction::ALL {
+        let Some(n) = step_point(around, dir, wall_mode) else {
+            continue;
+        };
+        if grid[n.to_index()] {
+            continue;
+        }
+        let open_exits = Direction::ALL
+            .into_iter()
+            .filter_map(|d| step_point(n, d, wall_mode))
+            .filter(|&nn| !grid[nn.to_index()])
+            .count();
+        if open_exits < 2 {
+            return true;
+        }
+    }
+    false
+}
+
 fn prune_dead_ends(grid: &mut [bool; TOTAL_CELLS], wall_mode: WallMode) {
     for _ in 0..48 {
         let mut changed = false;
@@ -271,7 +554,7 @@ fn open_cell_count(grid: &[bool; TOTAL_CELLS]) -> usize {
 }
 
 fn is_fully_connected(grid: &[bool; TOTAL_CELLS], start: Point, wall_mode: WallMode) -> bool {
-    if grid[start.to_index()] {
+    if !start.in_bounds() || grid[start.to_index()] {
         return false;
     }
 
@@ -328,10 +611,11 @@ fn fallback_arena() -> [bool; TOTAL_CELLS] {
 fn place_portal_pairs(
     obstacles: &[bool; TOTAL_CELLS],
     safe: &[bool; TOTAL_CELLS],
+    rng: &mut DetRng,
 ) -> Vec<PortalPair> {
     let palette = [
-        Color::from_rgba(34, 211, 238, 255),  // электрический циан
-        Color::from_rgba(232, 121, 249, 255), // неоновая фуксия
+        Color::from_rgba(34, 211, 238, 255),
+        Color::from_rgba(232, 121, 249, 255),
     ];
 
     let mut pairs: Vec<PortalPair> = Vec::with_capacity(2);
@@ -357,7 +641,7 @@ fn place_portal_pairs(
         }
 
         if !candidates.is_empty() {
-            let (a, b) = candidates[rand::gen_range(0, candidates.len())];
+            let (a, b) = candidates[rng.usize(0..candidates.len())];
             pairs.push(PortalPair { a, b, color });
         }
     }
@@ -375,16 +659,14 @@ fn portal_spot_valid(
         return false;
     }
 
-    // Все 4 соседа вокруг портала должны быть свободны, чтобы из него всегда был безопасный выход
     for dir in Direction::ALL {
         let (dx, dy) = dir.delta();
         let n = Point::new(p.x + dx, p.y + dy);
-        if obstacles[n.to_index()] {
+        if !n.in_bounds() || obstacles[n.to_index()] {
             return false;
         }
     }
 
-    // Не ставим порталы вплотную друг к другу
     for pair in existing {
         for other in [pair.a, pair.b] {
             if (p.x - other.x).abs() + (p.y - other.y).abs() < 5 {
