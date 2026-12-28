@@ -21,6 +21,7 @@ pub struct InputState {
     keys_down: HashSet<KeyCode>,
     keys_pressed: HashSet<KeyCode>,
     pub mouse_pos: Vec2,
+    pub mouse_moved: bool,
     pub mouse_left_down: bool,
     pub mouse_left_pressed: bool,
     pub scroll_lines: f32,
@@ -52,6 +53,7 @@ impl InputState {
             keys_down: HashSet::with_capacity(32),
             keys_pressed: HashSet::with_capacity(16),
             mouse_pos: Vec2::ZERO,
+            mouse_moved: false,
             mouse_left_down: false,
             mouse_left_pressed: false,
             scroll_lines: 0.0,
@@ -92,7 +94,11 @@ impl InputState {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse_pos = vec2(position.x as f32 / scale, position.y as f32 / scale);
+                let next = vec2(position.x as f32 / scale, position.y as f32 / scale);
+                if (next - self.mouse_pos).length_squared() > 1.0 {
+                    self.mouse_moved = true;
+                }
+                self.mouse_pos = next;
             }
             WindowEvent::MouseInput {
                 state,
@@ -143,8 +149,45 @@ impl InputState {
             || (self.is_alt_down() && self.is_key_pressed(KeyCode::Enter))
     }
 
+    pub fn nav_up(&self) -> bool {
+        self.is_key_pressed(KeyCode::ArrowUp)
+            || self.is_key_pressed(KeyCode::KeyW)
+            || self.gamepad.p1_dir == Some(Direction::Up)
+    }
+
+    pub fn nav_down(&self) -> bool {
+        self.is_key_pressed(KeyCode::ArrowDown)
+            || self.is_key_pressed(KeyCode::KeyS)
+            || self.gamepad.p1_dir == Some(Direction::Down)
+    }
+
+    pub fn nav_left(&self) -> bool {
+        self.is_key_pressed(KeyCode::ArrowLeft)
+            || self.is_key_pressed(KeyCode::KeyA)
+            || self.gamepad.p1_dir == Some(Direction::Left)
+    }
+
+    pub fn nav_right(&self) -> bool {
+        self.is_key_pressed(KeyCode::ArrowRight)
+            || self.is_key_pressed(KeyCode::KeyD)
+            || self.gamepad.p1_dir == Some(Direction::Right)
+    }
+
+    pub fn nav_confirm(&self) -> bool {
+        (self.is_key_pressed(KeyCode::Enter) && !self.is_alt_down())
+            || self.is_key_pressed(KeyCode::Space)
+            || self.gamepad.confirm
+    }
+
+    pub fn nav_back(&self) -> bool {
+        self.is_key_pressed(KeyCode::Escape)
+            || self.is_key_pressed(KeyCode::Backspace)
+            || self.gamepad.back
+    }
+
     pub fn end_frame(&mut self) {
         self.keys_pressed.clear();
+        self.mouse_moved = false;
         self.mouse_left_pressed = false;
         self.scroll_lines = 0.0;
         self.focus_lost = false;

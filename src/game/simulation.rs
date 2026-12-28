@@ -1,1080 +1,38 @@
 use std::collections::VecDeque;
 
-use glam::{Vec2, vec2};
+use glam::vec2;
 
 use crate::ai::{AiQuery, Autopilot};
 use crate::audio::{AudioEngine, SfxKind};
+use crate::challenges::{ChallengeStatus, evaluate_challenge};
 use crate::fx::FxSystem;
+use crate::game::{FIXED_DT, Game, SnakeEntity, cell_center};
 use crate::grid::SpringGrid;
-use crate::i18n::{
-    boost_pad_popup, event_drone_label, event_pulse_label, near_miss_popup, perk_title,
-    powerup_label, synergy_title,
-};
-use crate::map::{GameMap, LaserState, player_spawn_head, rival_spawn_head};
-use crate::replay::{GhostRunner, ReplayPlayer, ReplayRecorder};
-use crate::rng::DetRng;
-use crate::roguelite::{ArenaEventController, ArenaEventKind, unlock_new_synergies};
-use crate::storage::SaveData;
-use crate::theme::ThemeController;
+use crate::i18n::{perk_title, powerup_label, synergy_title, t};
+use crate::map::{GameMap, LaserState};
+use crate::roguelite::{ArenaEventKind, unlock_new_synergies};
 use crate::types::{
-    AI_BOOST_MULTIPLIER, AiStrategy, BONUS_EVERY, BONUS_LIFETIME, BOOST_MULTIPLIER,
-    BOOST_PAD_DURATION, BOOST_PAD_MULT, BOOST_PAD_SCORE, BonusFood, COMBO_WINDOW,
-    COUNTDOWN_DURATION, Color, DailyChallengeInfo, DebugOverlay, Direction, GRID_HEIGHT,
-    GRID_WIDTH, GameMode, GameState, HITSTOP_BONUS, HITSTOP_CRASH, HITSTOP_SYNERGY, Lang,
-    MAGNET_DURATION, MAGNET_RANGE, MAX_COMBO, MapMode, MatchOutcome, NEAR_MISS_COMBO_BONUS,
-    NEAR_MISS_COOLDOWN, NEAR_MISS_SCORE, PHASE_DURATION, POWERUP_LIFETIME, POWERUP_SPAWN_MAX,
-    POWERUP_SPAWN_MIN, PerkKind, PerkRarity, Point, PostFxMode, PowerUpItem, PowerUpKind,
-    ROGUELITE_WAVE_APPLES, ReplayData, ReplayInput, RogueliteMods, RunSample, RunStats,
-    SLOWMO_DURATION, SpeedPreset, TOTAL_CELLS, WallMode, manhattan_dist, step_point,
+    AI_BOOST_MULTIPLIER, BONUS_LIFETIME, BOOST_MULTIPLIER, BOOST_PAD_DURATION, BOOST_PAD_MULT,
+    BOOST_PAD_SCORE, BonusFood, COUNTDOWN_DURATION, Color, DEATH_SEQ_DURATION, Direction, GameMode,
+    GameState, HITSTOP_BONUS, HITSTOP_CRASH, HITSTOP_SEVER, HITSTOP_SYNERGY, MAGNET_DURATION,
+    MAGNET_RANGE, MAX_COMBO, MatchOutcome, NEAR_MISS_COMBO_BONUS, NEAR_MISS_COOLDOWN,
+    NEAR_MISS_SCORE, PHASE_DURATION, POWERUP_LIFETIME, POWERUP_SPAWN_MAX, POWERUP_SPAWN_MIN,
+    PerkKind, PerkRarity, Point, PowerUpItem, PowerUpKind, ROGUELITE_WAVE_APPLES, ReplayInput,
+    RunSample, SLOWMO_DURATION, TOTAL_CELLS, WallMode, manhattan_dist, step_point,
 };
-
-pub const FIXED_DT: f32 = 1.0 / 60.0;
-
-pub(crate) fn cell_center(p: Point) -> Vec2 {
-    vec2(p.x as f32 + 0.5, p.y as f32 + 0.5)
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Spring1D {
-    pub value: f32,
-    pub vel: f32,
-    pub target: f32,
-}
-
-impl Spring1D {
-    pub const fn settled(v: f32) -> Self {
-        Self {
-            value: v,
-            vel: 0.0,
-            target: v,
-        }
-    }
-
-    pub fn impulse(&mut self, start_val: f32, target: f32, init_vel: f32) {
-        self.value = start_val;
-        self.target = target;
-        self.vel = init_vel;
-    }
-
-    pub fn update(&mut self, dt: f32, stiffness: f32, damping: f32) {
-        let force = (self.target - self.value) * stiffness;
-        self.vel += force * dt;
-        self.vel *= (-damping * dt).exp();
-        self.value += self.vel * dt;
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct UiAnimState {
-    pub overlay: Spring1D,
-    pub cards: [Spring1D; 3],
-    pub click_pulse: f32,
-    pub toast: Option<(String, f32)>,
-    pub hovered_id: Option<u32>,
-}
-
-impl Default for UiAnimState {
-    fn default() -> Self {
-        Self {
-            overlay: Spring1D::settled(1.0),
-            cards: [Spring1D::settled(1.0); 3],
-            click_pulse: 0.0,
-            toast: None,
-            hovered_id: None,
-        }
-    }
-}
-
-impl UiAnimState {
-    pub fn trigger_overlay(&mut self, with_cards: bool) {
-        self.overlay.impulse(0.0, 1.0, 2.2);
-        self.hovered_id = None;
-        if with_cards {
-            for (i, card) in self.cards.iter_mut().enumerate() {
-                card.impulse(-0.28 * i as f32, 1.0, 1.6);
-            }
-        }
-    }
-
-    pub fn trigger_click(&mut self) {
-        self.click_pulse = 1.0;
-    }
-
-    pub fn show_toast(&mut self, msg: String) {
-        self.toast = Some((msg, 2.6));
-    }
-
-    pub fn update(&mut self, dt: f32) {
-        self.overlay.update(dt, 185.0, 16.0);
-        for card in &mut self.cards {
-            card.update(dt, 165.0, 14.5);
-        }
-        self.click_pulse = (self.click_pulse - dt * 6.5).max(0.0);
-        if let Some((_, ttl)) = &mut self.toast {
-            *ttl -= dt;
-            if *ttl <= 0.0 {
-                self.toast = None;
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct MenuConfig {
-    pub game_mode: GameMode,
-    pub map_mode: MapMode,
-    pub wall_mode: WallMode,
-    pub speed_preset: SpeedPreset,
-    pub lasers_enabled: bool,
-    pub ai_enabled: bool,
-    pub ai_strategy: AiStrategy,
-    pub ai2_strategy: AiStrategy,
-}
-
-pub struct SnakeEntity {
-    pub body: VecDeque<Point>,
-    pub popped_tail: Option<Point>,
-    pub direction: Direction,
-    pub input_queue: VecDeque<Direction>,
-    pub last_portal_id: Option<usize>,
-
-    pub score: u32,
-    pub apples_eaten: u32,
-    pub combo: u32,
-    pub combo_timer: f32,
-
-    pub tick_progress: f32,
-    pub tick_duration: f32,
-    pub boosting: bool,
-    pub boost_trail_timer: f32,
-    pub boost_pad_timer: f32,
-    pub near_miss_cooldown: f32,
-
-    pub phase_timer: f32,
-    pub magnet_timer: f32,
-    pub magnet_pull_accum: f32,
-
-    /// Нормализованные позиции `0.0..=1.0` энергетических импульсов Digestive Pulse от головы к хвосту.
-    pub pulses: Vec<f32>,
-    pub ai_path: Vec<Point>,
-    pub is_rival: bool,
-    pub is_human_p2: bool,
-}
-
-impl SnakeEntity {
-    fn new(
-        head: Point,
-        direction: Direction,
-        initial_tick: f32,
-        is_rival: bool,
-        is_human_p2: bool,
-    ) -> Self {
-        let (dx, dy) = direction.delta();
-        let body = VecDeque::from([
-            head,
-            Point::new(head.x - dx, head.y - dy),
-            Point::new(head.x - dx * 2, head.y - dy * 2),
-            Point::new(head.x - dx * 3, head.y - dy * 3),
-        ]);
-
-        Self {
-            body,
-            popped_tail: None,
-            direction,
-            input_queue: VecDeque::with_capacity(2),
-            last_portal_id: None,
-            score: 0,
-            apples_eaten: 0,
-            combo: 0,
-            combo_timer: 0.0,
-            tick_progress: 1.0,
-            tick_duration: initial_tick,
-            boosting: false,
-            boost_trail_timer: 0.0,
-            boost_pad_timer: 0.0,
-            near_miss_cooldown: 0.0,
-            phase_timer: 0.0,
-            magnet_timer: 0.0,
-            magnet_pull_accum: 0.0,
-            pulses: Vec::with_capacity(8),
-            ai_path: Vec::new(),
-            is_rival,
-            is_human_p2,
-        }
-    }
-
-    pub fn head(&self) -> Point {
-        self.body.front().copied().unwrap_or(Point::new(0, 0))
-    }
-
-    pub fn planned_direction(&self) -> Direction {
-        self.input_queue.front().copied().unwrap_or(self.direction)
-    }
-}
-
-pub struct Game {
-    pub player: SnakeEntity,
-    pub rival: Option<SnakeEntity>,
-    pub map: GameMap,
-    pub map_version: u64,
-
-    pub food: Option<Point>,
-    pub bonus_food: Option<BonusFood>,
-    pub powerup: Option<PowerUpItem>,
-    powerup_spawn_timer: f32,
-
-    pub slowmo_timer: f32,
-    pub slowmo_by_player: bool,
-
-    pub save: SaveData,
-    pub speed_preset: SpeedPreset,
-    pub wall_mode: WallMode,
-    pub game_mode: GameMode,
-    pub map_mode: MapMode,
-    pub postfx_mode: PostFxMode,
-    pub lighting_enabled: bool,
-    pub lasers_enabled: bool,
-    pub ai_strategy: AiStrategy,
-    pub ai2_strategy: AiStrategy,
-    pub spectator_speed: f32,
-    pub daily_info: DailyChallengeInfo,
-    pub theme: ThemeController,
-    pub state: GameState,
-    pub outcome: Option<MatchOutcome>,
-
-    pub ai_enabled: bool,
-    pub ai: Autopilot,
-    pub ai2: Autopilot,
-    pub fx: FxSystem,
-    pub spring_grid: SpringGrid,
-    pub shake_offset: Vec2,
-
-    pub rng: DetRng,
-    pub sim_tick: u64,
-    sim_accum: f32,
-    pub roguelite: RogueliteMods,
-    pub arena_events: ArenaEventController,
-    pub stats: RunStats,
-
-    pub recorder: ReplayRecorder,
-    pub last_replay: Option<ReplayData>,
-    pub replay_player: Option<ReplayPlayer>,
-    pub ghost: GhostRunner,
-    pub debug: DebugOverlay,
-    pub gamepad_connected: bool,
-    pub ui_anim: UiAnimState,
-    pub leaderboard_scroll: usize,
-    pub(crate) settings_return_state: GameState,
-    pub(crate) help_return_state: GameState,
-
-    /// Микропауза симуляции (35–55 мс) для тактильного ощущения ударов, бонусов и синергий.
-    pub hitstop_timer: f32,
-    /// Короткий обратный отсчёт (`0.8s`) при старте забега, выходе из паузы и после перка.
-    pub countdown_timer: f32,
-    last_countdown_step: u8,
-
-    pub(crate) prev_p1_boost: bool,
-    pub(crate) prev_p2_boost: bool,
-    laser_warned: Vec<bool>,
-    replay_perk_pending: bool,
-    pub(crate) saved_menu_config: Option<MenuConfig>,
-}
 
 impl Game {
-    pub fn from_save(save: SaveData) -> Self {
-        let seed = DetRng::from_time_seed().seed();
-        let daily_info = DailyChallengeInfo::today();
-        let mut g = Self::build(
-            save.clone(),
-            save.speed_preset,
-            save.wall_mode,
-            save.game_mode,
-            save.map_mode,
-            save.postfx_mode,
-            save.lighting_enabled,
-            save.lasers_enabled,
-            save.ai_strategy,
-            save.ai2_strategy,
-            4.0,
-            daily_info,
-            ThemeController::new(save.theme),
-            save.game_mode.is_ai_spectator(),
-            GameState::Menu,
-            1,
-            seed,
-            None,
-            None,
-            None,
-            DebugOverlay::default(),
-            None,
-        );
-        g.ui_anim.trigger_overlay(false);
-        g
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build(
-        save: SaveData,
-        speed_preset: SpeedPreset,
-        wall_mode: WallMode,
-        game_mode: GameMode,
-        map_mode: MapMode,
-        postfx_mode: PostFxMode,
-        lighting_enabled: bool,
-        lasers_enabled: bool,
-        ai_strategy: AiStrategy,
-        ai2_strategy: AiStrategy,
-        spectator_speed: f32,
-        daily_info: DailyChallengeInfo,
-        theme: ThemeController,
-        ai_enabled: bool,
-        state: GameState,
-        map_version: u64,
-        seed: u64,
-        last_replay: Option<ReplayData>,
-        replay_player: Option<ReplayPlayer>,
-        ghost_override: Option<ReplayData>,
-        debug: DebugOverlay,
-        saved_menu_config: Option<MenuConfig>,
-    ) -> Self {
-        let mut rng = DetRng::from_seed(seed);
-        let eff_ai = if game_mode.is_ai_spectator() {
-            true
-        } else if matches!(game_mode, GameMode::Local2P | GameMode::Daily) {
-            false
-        } else {
-            ai_enabled
-        };
-
-        let map = GameMap::generate(map_mode, wall_mode, game_mode, lasers_enabled, &mut rng);
-        let init_tick = speed_preset.initial_tick();
-
-        let p1_spawn = player_spawn_head(game_mode, map_mode);
-        let player = SnakeEntity::new(p1_spawn, Direction::Right, init_tick, false, false);
-
-        let rival = match game_mode {
-            GameMode::VsAi => Some(SnakeEntity::new(
-                rival_spawn_head(),
-                Direction::Left,
-                init_tick * 1.04,
-                true,
-                false,
-            )),
-            GameMode::AiSpectator => Some(SnakeEntity::new(
-                rival_spawn_head(),
-                Direction::Left,
-                init_tick,
-                true,
-                false,
-            )),
-            GameMode::Local2P => Some(SnakeEntity::new(
-                rival_spawn_head(),
-                Direction::Left,
-                init_tick,
-                true,
-                true,
-            )),
-            GameMode::Solo | GameMode::Roguelite | GameMode::Daily => None,
-        };
-
-        let ai = Autopilot::new(&mut rng, Some(&player.body));
-        let ai2 = Autopilot::new(&mut rng, rival.as_ref().map(|r| &r.body));
-        let powerup_spawn_timer = rng.f32_range(POWERUP_SPAWN_MIN, POWERUP_SPAWN_MAX);
-        let daily_date = if game_mode == GameMode::Daily {
-            Some(daily_info.date_key.clone())
-        } else {
-            None
-        };
-        let recorder = ReplayRecorder::new(
-            seed,
-            game_mode,
-            map_mode,
-            wall_mode,
-            speed_preset,
-            lasers_enabled,
-            eff_ai,
-            ai_strategy,
-            ai2_strategy,
-            daily_date,
-        );
-
-        let key = SaveData::mode_key(
-            game_mode,
-            map_mode,
-            speed_preset,
-            wall_mode,
-            eff_ai,
-            lasers_enabled,
-        );
-        let ghost_src = ghost_override.as_ref().or_else(|| {
-            if game_mode == GameMode::Daily {
-                save.daily_replays.get(&daily_info.date_key)
-            } else {
-                save.best_replays.get(&key)
-            }
-        });
-        let ghost = if replay_player.is_none() && !game_mode.has_second_snake() {
-            GhostRunner::from_replay(
-                ghost_src,
-                p1_spawn,
-                seed,
-                map_mode,
-                lasers_enabled,
-                save.settings.ghost_enabled || ghost_override.is_some(),
-            )
-        } else {
-            GhostRunner::empty()
-        };
-
-        let laser_warned = vec![false; map.lasers.len()];
-
-        let mut game = Self {
-            player,
-            rival,
-            map,
-            map_version,
-            food: None,
-            bonus_food: None,
-            powerup: None,
-            powerup_spawn_timer,
-            slowmo_timer: 0.0,
-            slowmo_by_player: true,
-            save,
-            speed_preset,
-            wall_mode,
-            game_mode,
-            map_mode,
-            postfx_mode,
-            lighting_enabled,
-            lasers_enabled,
-            ai_strategy,
-            ai2_strategy,
-            spectator_speed,
-            daily_info,
-            theme,
-            state,
-            outcome: None,
-            ai_enabled: eff_ai,
-            ai,
-            ai2,
-            fx: FxSystem::new(),
-            spring_grid: SpringGrid::new(),
-            shake_offset: Vec2::ZERO,
-            rng,
-            sim_tick: 0,
-            sim_accum: 0.0,
-            roguelite: RogueliteMods::default(),
-            arena_events: ArenaEventController::default(),
-            stats: RunStats {
-                max_length: 4,
-                samples: vec![RunSample {
-                    elapsed: 0.0,
-                    score: 0,
-                    speed_cps: 1.0 / init_tick,
-                }],
-                ..Default::default()
-            },
-            recorder,
-            last_replay,
-            replay_player,
-            ghost,
-            debug,
-            gamepad_connected: false,
-            ui_anim: UiAnimState::default(),
-            leaderboard_scroll: 0,
-            settings_return_state: GameState::Menu,
-            help_return_state: GameState::Menu,
-            hitstop_timer: 0.0,
-            countdown_timer: 0.0,
-            last_countdown_step: 0,
-            prev_p1_boost: false,
-            prev_p2_boost: false,
-            laser_warned,
-            replay_perk_pending: false,
-            saved_menu_config,
-        };
-
-        game.food = game.spawn_free_cell();
-        game.refresh_ai_paths();
-        game
-    }
-
-    pub fn lang(&self) -> Lang {
-        self.save.settings.lang
-    }
-
-    pub(crate) fn current_menu_config(&self) -> MenuConfig {
-        MenuConfig {
-            game_mode: self.game_mode,
-            map_mode: self.map_mode,
-            wall_mode: self.wall_mode,
-            speed_preset: self.speed_preset,
-            lasers_enabled: self.lasers_enabled,
-            ai_enabled: self.ai_enabled,
-            ai_strategy: self.ai_strategy,
-            ai2_strategy: self.ai2_strategy,
-        }
-    }
-
-    pub fn is_sim_running(&self) -> bool {
-        match self.state {
-            GameState::Playing => true,
-            GameState::Replay => self
-                .replay_player
-                .as_ref()
-                .is_some_and(|rp| !rp.paused && !rp.finished),
-            _ => false,
-        }
-    }
-
-    pub fn trigger_countdown(&mut self, audio: &mut AudioEngine) {
-        if self.state != GameState::Playing || self.game_mode.is_ai_spectator() {
-            self.countdown_timer = 0.0;
-            self.last_countdown_step = 0;
-            return;
-        }
-        self.countdown_timer = COUNTDOWN_DURATION;
-        self.last_countdown_step = 3;
-        self.sim_accum = 0.0;
-        audio.play(SfxKind::CountdownTick, 0.28);
-    }
-
-    pub fn current_mode_key(&self) -> String {
-        SaveData::mode_key(
-            self.game_mode,
-            self.map_mode,
-            self.speed_preset,
-            self.wall_mode,
-            self.ai_enabled,
-            self.lasers_enabled,
-        )
-    }
-
-    pub fn current_mode_best(&self) -> u32 {
-        if self.game_mode == GameMode::Daily {
-            self.save.daily_best_for(&self.daily_info.date_key)
-        } else {
-            self.save.best_score_for(&self.current_mode_key())
-        }
-    }
-
-    pub fn has_watchable_replay(&self) -> bool {
-        self.last_replay.is_some()
-            || if self.game_mode == GameMode::Daily {
-                self.save
-                    .daily_replays
-                    .contains_key(&self.daily_info.date_key)
-            } else {
-                self.save
-                    .best_replays
-                    .contains_key(&self.current_mode_key())
-            }
-    }
-
-    pub fn effective_combo_window(&self) -> f32 {
-        COMBO_WINDOW + self.roguelite.combo_window_bonus
-    }
-
-    pub fn cycle_spectator_speed(&mut self) {
-        self.spectator_speed = match self.spectator_speed {
-            s if s < 2.0 => 4.0,
-            s if s < 6.0 => 8.0,
-            s if s < 12.0 => 16.0,
-            _ => 1.0,
-        };
-    }
-
-    pub(crate) fn add_shake_scaled(&mut self, amount: f32, max_shake: f32) {
-        let s = self.save.settings.shake_intensity.clamp(0.0, 1.5);
-        if s > 0.01 {
-            self.fx.add_shake(amount * s, max_shake * s);
-        }
-    }
-
-    pub(crate) fn persist_settings(&mut self, audio: &AudioEngine) {
-        if self.state == GameState::Replay {
-            return;
-        }
-        self.save.speed_preset = self.speed_preset;
-        self.save.wall_mode = self.wall_mode;
-        self.save.game_mode = self.game_mode;
-        self.save.map_mode = self.map_mode;
-        self.save.postfx_mode = self.postfx_mode;
-        self.save.theme = self.theme.id;
-        self.save.ai_strategy = self.ai_strategy;
-        self.save.ai2_strategy = self.ai2_strategy;
-        self.save.lighting_enabled = self.lighting_enabled;
-        self.save.lasers_enabled = self.lasers_enabled;
-        self.save.music_enabled = audio.music_enabled;
-        self.save.muted = audio.muted;
-        self.save.save();
-    }
-
-    pub(crate) fn clear_boosts_for_interrupt(&mut self, record: bool) {
-        if self.prev_p1_boost || self.player.boosting {
-            self.player.boosting = false;
-            if self.prev_p1_boost {
-                self.prev_p1_boost = false;
-                if record {
-                    self.recorder
-                        .record_event(self.sim_tick, 0, ReplayInput::Boost(false));
-                }
-            }
-        }
-        if let Some(rival) = &mut self.rival
-            && (self.prev_p2_boost || rival.boosting)
-        {
-            rival.boosting = false;
-            if self.prev_p2_boost {
-                self.prev_p2_boost = false;
-                if record {
-                    self.recorder
-                        .record_event(self.sim_tick, 1, ReplayInput::Boost(false));
-                }
-            }
-        }
-    }
-
-    pub fn start_new_run(&mut self, audio: &mut AudioEngine) {
-        let next_ver = self.map_version.wrapping_add(1);
-        let daily_info = DailyChallengeInfo::today();
-
-        let (eff_speed, eff_wall, eff_map, eff_lasers, eff_ai, seed, preserved) =
-            if self.game_mode == GameMode::Daily {
-                (
-                    daily_info.speed_preset,
-                    daily_info.wall_mode,
-                    daily_info.map_mode,
-                    daily_info.lasers_enabled,
-                    false,
-                    daily_info.seed,
-                    self.saved_menu_config
-                        .or_else(|| Some(self.current_menu_config())),
-                )
-            } else {
-                let mut seed = DetRng::from_time_seed().seed();
-                if self.save.settings.ghost_enabled
-                    && self.save.settings.ghost_same_seed
-                    && !self.game_mode.has_second_snake()
-                    && let Some(rep) = self.save.best_replays.get(&self.current_mode_key())
-                {
-                    seed = rep.seed;
-                }
-                (
-                    self.speed_preset,
-                    self.wall_mode,
-                    self.map_mode,
-                    self.lasers_enabled,
-                    self.ai_enabled || self.game_mode.is_ai_spectator(),
-                    seed,
-                    self.saved_menu_config,
-                )
-            };
-
-        *self = Self::build(
-            self.save.clone(),
-            eff_speed,
-            eff_wall,
-            self.game_mode,
-            eff_map,
-            self.postfx_mode,
-            self.lighting_enabled,
-            eff_lasers,
-            self.ai_strategy,
-            self.ai2_strategy,
-            self.spectator_speed,
-            daily_info,
-            self.theme.clone(),
-            eff_ai,
-            GameState::Playing,
-            next_ver,
-            seed,
-            self.last_replay.clone(),
-            None,
-            None,
-            self.debug,
-            preserved,
-        );
-        self.player.tick_progress = 0.96;
-        if let Some(rival) = &mut self.rival {
-            rival.tick_progress = 0.96;
-        }
-        self.spring_grid.reset();
-        self.spring_grid
-            .apply_explosive_force(cell_center(self.player.head()), 18.0, 4.0);
-        audio.ensure_music_started();
-        self.trigger_countdown(audio);
-    }
-
-    /// Запускает гонку с призраком на точной карте (сиде) выбранного реплея из таблицы рекордов.
-    pub fn start_ghost_race(&mut self, rep: ReplayData, audio: &mut AudioEngine) {
-        let preserved = self
-            .saved_menu_config
-            .or_else(|| Some(self.current_menu_config()));
-        let next_ver = self.map_version.wrapping_add(1);
-        let daily_info = DailyChallengeInfo::today();
-        let mode = if rep.game_mode.has_second_snake() {
-            GameMode::Solo
-        } else {
-            rep.game_mode
-        };
-
-        *self = Self::build(
-            self.save.clone(),
-            rep.speed_preset,
-            rep.wall_mode,
-            mode,
-            rep.map_mode,
-            self.postfx_mode,
-            self.lighting_enabled,
-            rep.lasers_enabled,
-            self.ai_strategy,
-            self.ai2_strategy,
-            self.spectator_speed,
-            daily_info,
-            self.theme.clone(),
-            false,
-            GameState::Playing,
-            next_ver,
-            rep.seed,
-            self.last_replay.clone(),
-            None,
-            Some(rep),
-            self.debug,
-            preserved,
-        );
-        self.player.tick_progress = 0.96;
-        self.spring_grid.reset();
-        self.spring_grid
-            .apply_explosive_force(cell_center(self.player.head()), 20.0, 4.2);
-        audio.ensure_music_started();
-        self.trigger_countdown(audio);
-    }
-
-    pub fn start_replay(&mut self, data: ReplayData, audio: &mut AudioEngine) {
-        let preserved_cfg = self
-            .saved_menu_config
-            .or_else(|| Some(self.current_menu_config()));
-        let next_ver = self.map_version.wrapping_add(1);
-        let seed = data.seed;
-        let gm = data.game_mode;
-        let mm = data.map_mode;
-        let wm = data.wall_mode;
-        let sp = data.speed_preset;
-        let lasers = data.lasers_enabled;
-        let ai_on = data.ai_enabled;
-        let ai_strat = data.ai_strategy;
-        let ai2_strat = data.ai2_strategy;
-        let daily_info = DailyChallengeInfo::today();
-        let player = ReplayPlayer::new(data.clone());
-
-        *self = Self::build(
-            self.save.clone(),
-            sp,
-            wm,
-            gm,
-            mm,
-            self.postfx_mode,
-            self.lighting_enabled,
-            lasers,
-            ai_strat,
-            ai2_strat,
-            self.spectator_speed,
-            daily_info,
-            self.theme.clone(),
-            ai_on,
-            GameState::Replay,
-            next_ver,
-            seed,
-            Some(data),
-            Some(player),
-            None,
-            self.debug,
-            preserved_cfg,
-        );
-        self.player.tick_progress = 0.96;
-        if let Some(rival) = &mut self.rival {
-            rival.tick_progress = 0.96;
-        }
-        audio.ensure_music_started();
-    }
-
-    pub fn seek_replay(&mut self, target_tick: u64, audio: &mut AudioEngine) {
-        let Some(rp) = &self.replay_player else {
-            return;
-        };
-        let data = rp.data.clone();
-        let was_paused = rp.paused;
-        let old_speed = rp.speed;
-        let clamped = target_tick.min(data.total_ticks);
-
-        self.start_replay(data, audio);
-        if let Some(rp_new) = &mut self.replay_player {
-            rp_new.paused = false;
-            rp_new.finished = false;
-            rp_new.speed = old_speed;
-        }
-
-        while self.sim_tick < clamped && self.is_sim_running() {
-            self.fixed_step(audio, true);
-        }
-
-        if let Some(rp_new) = &mut self.replay_player {
-            if !rp_new.finished {
-                rp_new.paused = was_paused;
-            }
-            rp_new.speed = old_speed;
-        }
-        self.sim_accum = 0.0;
-        self.hitstop_timer = 0.0;
-        self.fx = FxSystem::new();
-        self.spring_grid.reset();
-    }
-
-    pub(crate) fn rebuild_menu_preview(&mut self) {
-        if let Some(cfg) = self.saved_menu_config.take() {
-            self.game_mode = cfg.game_mode;
-            self.map_mode = cfg.map_mode;
-            self.wall_mode = cfg.wall_mode;
-            self.speed_preset = cfg.speed_preset;
-            self.lasers_enabled = cfg.lasers_enabled;
-            self.ai_enabled = cfg.ai_enabled;
-            self.ai_strategy = cfg.ai_strategy;
-            self.ai2_strategy = cfg.ai2_strategy;
-        }
-        let next_ver = self.map_version.wrapping_add(1);
-        let daily_info = DailyChallengeInfo::today();
-        let (seed, mm, wm, lasers) = if self.game_mode == GameMode::Daily {
-            (
-                daily_info.seed,
-                daily_info.map_mode,
-                daily_info.wall_mode,
-                daily_info.lasers_enabled,
-            )
-        } else {
-            (
-                DetRng::from_time_seed().seed(),
-                self.map_mode,
-                self.wall_mode,
-                self.lasers_enabled,
-            )
-        };
-        let toast_keep = self.ui_anim.toast.clone();
-        *self = Self::build(
-            self.save.clone(),
-            self.speed_preset,
-            wm,
-            self.game_mode,
-            mm,
-            self.postfx_mode,
-            self.lighting_enabled,
-            lasers,
-            self.ai_strategy,
-            self.ai2_strategy,
-            self.spectator_speed,
-            daily_info,
-            self.theme.clone(),
-            self.ai_enabled,
-            GameState::Menu,
-            next_ver,
-            seed,
-            self.last_replay.clone(),
-            None,
-            None,
-            self.debug,
-            None,
-        );
-        self.ui_anim.trigger_overlay(false);
-        self.ui_anim.toast = toast_keep;
-    }
-
-    pub fn slowmo_factor(&self) -> f32 {
-        if self.slowmo_timer <= 0.0 {
-            0.0
-        } else {
-            self.slowmo_timer.min(0.8) / 0.8
-        }
-    }
-
-    fn is_cell_occupied(&self, p: Point) -> bool {
-        if self.map.is_solid(p)
-            || self.map.is_portal(p)
-            || self.map.is_laser_cell(p)
-            || self.arena_events.is_lethal(p)
-        {
-            return true;
-        }
-        if Some(p) == self.food
-            || self.bonus_food.as_ref().is_some_and(|b| b.pos == p)
-            || self.powerup.as_ref().is_some_and(|u| u.pos == p)
-        {
-            return true;
-        }
-        if self.player.body.contains(&p) {
-            return true;
-        }
-        if self.rival.as_ref().is_some_and(|r| r.body.contains(&p)) {
-            return true;
-        }
-        false
-    }
-
-    fn spawn_free_cell(&mut self) -> Option<Point> {
-        let mut free = Vec::with_capacity(TOTAL_CELLS);
-        for y in 0..GRID_HEIGHT {
-            for x in 0..GRID_WIDTH {
-                let p = Point::new(x, y);
-                if !self.is_cell_occupied(p) {
-                    free.push(p);
-                }
-            }
-        }
-        if free.is_empty() {
-            None
-        } else {
-            let idx = self.rng.usize(0..free.len());
-            Some(free[idx])
-        }
-    }
-
-    pub(crate) fn refresh_ai_paths(&mut self) {
-        let bonus_pos = self.bonus_food.as_ref().map(|b| b.pos);
-        let powerup_pos = self.powerup.as_ref().map(|u| u.pos);
-        let rival_phase = self.rival.as_ref().map_or(0.0, |r| r.phase_timer);
-        let ev_lethal = self
-            .arena_events
-            .is_active()
-            .then_some(&self.arena_events.lethal_mask);
-        let ev_warn = self
-            .arena_events
-            .is_active()
-            .then_some(&self.arena_events.warning_mask);
-
-        if self.ai_enabled {
-            let q = AiQuery {
-                snake: &self.player.body,
-                current_dir: self.player.direction,
-                other_snake: self.rival.as_ref().map(|r| &r.body),
-                other_dir: self.rival.as_ref().map(|r| r.direction),
-                other_phase_timer: rival_phase,
-                map: &self.map,
-                event_lethal: ev_lethal,
-                event_warning: ev_warn,
-                food: self.food,
-                bonus: bonus_pos,
-                powerup: powerup_pos,
-                wall_mode: self.wall_mode,
-                phase_timer: self.player.phase_timer,
-                tick_duration: self.player.tick_duration,
-                elapsed: self.stats.elapsed,
-                strategy: self.ai_strategy,
-                last_portal_id: self.player.last_portal_id,
-            };
-            self.player.ai_path = self.ai.plan_path(&q, 24);
-            self.ai.telemetry.path_len = self.player.ai_path.len();
-            if self.debug.enabled && self.debug.board_layer == 2 {
-                self.ai.update_debug_heatmap(&q);
-            }
-        } else {
-            self.player.ai_path.clear();
-            if self.debug.enabled && self.debug.board_layer == 2 {
-                let q = AiQuery {
-                    snake: &self.player.body,
-                    current_dir: self.player.direction,
-                    other_snake: self.rival.as_ref().map(|r| &r.body),
-                    other_dir: self.rival.as_ref().map(|r| r.direction),
-                    other_phase_timer: rival_phase,
-                    map: &self.map,
-                    event_lethal: ev_lethal,
-                    event_warning: ev_warn,
-                    food: self.food,
-                    bonus: bonus_pos,
-                    powerup: powerup_pos,
-                    wall_mode: self.wall_mode,
-                    phase_timer: self.player.phase_timer,
-                    tick_duration: self.player.tick_duration,
-                    elapsed: self.stats.elapsed,
-                    strategy: self.ai_strategy,
-                    last_portal_id: self.player.last_portal_id,
-                };
-                self.ai.update_debug_heatmap(&q);
-            }
-        }
-
-        if let Some(rival) = &mut self.rival {
-            if !rival.is_human_p2 {
-                let strat = if self.game_mode.is_ai_spectator() {
-                    self.ai2_strategy
-                } else {
-                    self.ai_strategy
-                };
-                let q = AiQuery {
-                    snake: &rival.body,
-                    current_dir: rival.direction,
-                    other_snake: Some(&self.player.body),
-                    other_dir: Some(self.player.direction),
-                    other_phase_timer: self.player.phase_timer,
-                    map: &self.map,
-                    event_lethal: ev_lethal,
-                    event_warning: ev_warn,
-                    food: self.food,
-                    bonus: bonus_pos,
-                    powerup: powerup_pos,
-                    wall_mode: self.wall_mode,
-                    phase_timer: rival.phase_timer,
-                    tick_duration: rival.tick_duration,
-                    elapsed: self.stats.elapsed,
-                    strategy: strat,
-                    last_portal_id: rival.last_portal_id,
-                };
-                rival.ai_path = self.ai2.plan_path(&q, 18);
-                self.ai2.telemetry.path_len = rival.ai_path.len();
-            } else {
-                rival.ai_path.clear();
-            }
-        }
-    }
-
-    pub(crate) fn queue_snake_direction(
-        &mut self,
-        is_player: bool,
-        dir: Direction,
-        audio: &mut AudioEngine,
-        record: bool,
-        silent: bool,
-    ) {
-        let snake = if is_player {
-            &mut self.player
-        } else if let Some(r) = &mut self.rival {
-            r
-        } else {
-            return;
-        };
-
-        if snake.input_queue.len() >= 2 {
-            return;
-        }
-        let reference = snake.input_queue.back().copied().unwrap_or(snake.direction);
-        if dir != reference && !dir.is_opposite(reference) {
-            snake.input_queue.push_back(dir);
-            if record {
-                self.recorder.record_event(
-                    self.sim_tick,
-                    u8::from(!is_player),
-                    ReplayInput::Dir(dir),
-                );
-            }
-            if !silent {
-                audio.play(SfxKind::Turn, 0.14);
-            }
-        }
-    }
-
     pub fn update(&mut self, raw_dt: f32, audio: &mut AudioEngine) {
-        // Защита от спирали смерти при лаге/сворачивании
         let dt = raw_dt.clamp(0.0, 0.05);
         self.fx.update(dt);
-        self.shake_offset = self.fx.shake_offset();
+        self.fx.spawn_ambient_step(
+            dt,
+            self.biome.id,
+            self.biome.active.frame_portal_a,
+            self.biome.active.lantern_warm,
+            self.reduced_motion(),
+        );
+        self.shake_offset = self.fx.shake_offset(self.reduced_motion());
         self.spring_grid.update(dt);
         self.ui_anim.update(dt);
 
@@ -1090,7 +48,7 @@ impl Game {
         } else {
             0.0
         };
-        self.theme.update(dt, target_heat);
+        self.biome.update(dt, target_heat);
 
         let speed_norm = ((self.speed_preset.initial_tick() - self.player.tick_duration)
             / (self.speed_preset.initial_tick() - self.speed_preset.min_tick()).max(0.001))
@@ -1100,25 +58,35 @@ impl Game {
             GameState::Paused
                 | GameState::PerkSelect
                 | GameState::Settings
-                | GameState::Leaderboard
+                | GameState::Records
+                | GameState::Challenges
+                | GameState::CustomRun
                 | GameState::HowToPlay
         );
         audio.update_music(
             dt,
+            self.biome.id,
             is_active_sim,
             is_muffled,
-            self.theme.combo_heat,
+            self.biome.combo_heat,
             speed_norm,
+            self.board_fill_ratio(),
             self.slowmo_factor(),
         );
 
-        // Микропауза симуляции (Hit-stop) не влияет на FX/камеру и детерминизм реплеев
+        // Hit-stop (микропауза симуляции) не затрагивает частицы и реплеи
         if self.hitstop_timer > 0.0 {
             self.hitstop_timer = (self.hitstop_timer - dt).max(0.0);
             return;
         }
 
-        // Обратный отсчёт перед движением (только для живой игры, не затрагивает реплеи)
+        // Кинематографичная секвенция смерти (~0.62с): последовательное рассыпание сегментов
+        if self.state == GameState::Dying {
+            self.update_death_sequence(dt, audio);
+            return;
+        }
+
+        // Обратный отсчёт перед движением (только для живой игры)
         if self.state == GameState::Playing && self.countdown_timer > 0.0 {
             self.countdown_timer = (self.countdown_timer - dt).max(0.0);
             if self.countdown_timer <= 0.0 {
@@ -1181,7 +149,71 @@ impl Game {
         }
     }
 
-    fn fixed_step(&mut self, audio: &mut AudioEngine, silent: bool) {
+    fn update_death_sequence(&mut self, dt: f32, audio: &mut AudioEngine) {
+        let Some(mut ds) = self.death_seq else {
+            self.state = GameState::GameOver;
+            return;
+        };
+
+        ds.timer += dt;
+        let prog = (ds.timer / ds.duration.max(0.01)).clamp(0.0, 1.0);
+
+        let body_len = if ds.player_died {
+            self.player.body.len()
+        } else {
+            self.rival.as_ref().map_or(0, |r| r.body.len())
+        };
+
+        let target_shattered = ((prog * body_len as f32).ceil() as usize).min(body_len);
+        let primary_col = if ds.player_died {
+            self.biome.active.player_head
+        } else {
+            self.biome.active.rival_head
+        };
+        let spark_col = self.biome.active.combo_accent;
+
+        while ds.shattered_count < target_shattered {
+            let seg_opt = if ds.player_died {
+                self.player.body.get(ds.shattered_count).copied()
+            } else {
+                self.rival
+                    .as_ref()
+                    .and_then(|r| r.body.get(ds.shattered_count).copied())
+            };
+            if let Some(seg) = seg_opt {
+                self.fx.spawn_shatter_segment(
+                    vec2(seg.x as f32, seg.y as f32),
+                    primary_col,
+                    spark_col,
+                );
+                if ds.shattered_count.is_multiple_of(3) {
+                    audio.play_panned(
+                        SfxKind::DeathShatter,
+                        AudioEngine::pan_from_grid_x(seg.x),
+                        0.24,
+                    );
+                }
+            }
+            ds.shattered_count += 1;
+        }
+
+        if ds.timer >= ds.duration {
+            self.death_seq = None;
+            self.outcome = Some(ds.pending_outcome);
+            self.finalize_run_records(ds.pending_won, false, audio);
+            self.state = if ds.pending_won {
+                GameState::Won
+            } else {
+                GameState::GameOver
+            };
+            self.focus_idx = 0;
+            self.ui_anim.trigger_overlay(false, self.reduced_motion());
+        } else {
+            self.death_seq = Some(ds);
+        }
+    }
+
+    pub(crate) fn fixed_step(&mut self, audio: &mut AudioEngine, silent: bool) {
         let dt = FIXED_DT;
 
         if self.state == GameState::Replay {
@@ -1208,13 +240,12 @@ impl Game {
                         self.replay_perk_pending = false;
                         self.apply_perk_choice(idx as usize, audio, silent);
                     }
+                    ReplayInput::RerollPerks => {
+                        self.reroll_perk_offer(audio, false, silent);
+                    }
                     ReplayInput::ToggleAi(on) => {
                         self.ai_enabled = on;
                         self.player.input_queue.clear();
-                        self.refresh_ai_paths();
-                    }
-                    ReplayInput::SetAiStrategy(strat) => {
-                        self.ai_strategy = strat;
                         self.refresh_ai_paths();
                     }
                 }
@@ -1243,9 +274,33 @@ impl Game {
                     speed_cps: 1.0 / self.player.tick_duration.max(0.01),
                 });
             }
+            self.check_achievements(false, false, audio, silent);
         }
 
-        // Обновление мини-ивентов арены Roguelite (зоны удара / дрон-охотник)
+        // Проверка условий испытания (`CHALLENGES`)
+        if self.state == GameState::Playing
+            && let Some(def) = self.active_challenge_def()
+        {
+            match evaluate_challenge(
+                def,
+                &self.stats,
+                self.player.score,
+                self.roguelite.wave,
+                false,
+            ) {
+                ChallengeStatus::Completed => {
+                    self.complete_challenge(true, audio, silent);
+                    return;
+                }
+                ChallengeStatus::Failed => {
+                    self.complete_challenge(false, audio, silent);
+                    return;
+                }
+                ChallengeStatus::InProgress => {}
+            }
+        }
+
+        // Ивенты и Боссы Roguelite
         if self.arena_events.is_active() {
             let p_head = self.player.head();
             let fb = self
@@ -1256,17 +311,30 @@ impl Game {
                     vec2(sp.x as f32, sp.y as f32),
                     3.2,
                     0.42,
-                    self.theme.active.laser,
+                    self.biome.active.laser,
                 );
                 self.spring_grid
                     .apply_explosive_force(cell_center(sp), 36.0, 4.5);
-                self.add_shake_scaled(4.5, 9.0);
-                audio.play_panned(SfxKind::LaserOn, AudioEngine::pan_from_grid_x(sp.x), 0.30);
+                self.add_shake_scaled(4.2, 8.5);
+                audio.play_panned(SfxKind::LaserOn, AudioEngine::pan_from_grid_x(sp.x), 0.28);
             }
             if !silent && let Some(dp) = fb.drone_stepped {
                 self.spring_grid
                     .apply_explosive_force(cell_center(dp), 12.0, 2.4);
             }
+            if !silent && let Some(swp) = fb.sweep_advanced {
+                self.spring_grid
+                    .apply_explosive_force(cell_center(swp), 16.0, 3.2);
+                audio.play_panned(
+                    SfxKind::LaserWarn,
+                    AudioEngine::pan_from_grid_x(swp.x),
+                    0.18,
+                );
+            }
+            if fb.boss_cleared {
+                self.on_boss_cleared(audio, silent);
+            }
+
             if self.player.phase_timer <= 0.0
                 && let Some(&hit) = self
                     .player
@@ -1279,7 +347,7 @@ impl Game {
             }
         }
 
-        // Обновление периодических лазеров + SFX предупреждения/включения/выключения
+        // Периодические лазеры (Вариант Б: голова смертельна, корпус/хвост — отсечение!)
         let (laser_changed, laser_on, laser_off) = self.map.update_lasers(self.stats.elapsed);
         if self.laser_warned.len() != self.map.lasers.len() {
             self.laser_warned.resize(self.map.lasers.len(), false);
@@ -1294,7 +362,7 @@ impl Game {
                             audio.play_panned(
                                 SfxKind::LaserWarn,
                                 AudioEngine::pan_from_grid_x(mid_x),
-                                0.25,
+                                0.24,
                             );
                         }
                     }
@@ -1322,40 +390,35 @@ impl Game {
                 }
             }
 
-            let p1_hit = if self.player.phase_timer <= 0.0 {
-                self.player
-                    .body
-                    .iter()
-                    .copied()
-                    .find(|&seg| self.map.is_active_laser(seg))
-            } else {
-                None
-            };
-            let r_hit = self.rival.as_ref().and_then(|r| {
-                if r.phase_timer <= 0.0 {
-                    r.body
-                        .iter()
-                        .copied()
-                        .find(|&seg| self.map.is_active_laser(seg))
-                } else {
-                    None
-                }
-            });
+            // Проверяем попадания лазеров по головам (смертельно) и по корпусам (отсечение хвоста)
+            let p1_head_hit =
+                self.player.phase_timer <= 0.0 && self.map.is_active_laser(self.player.head());
+            let r_head_hit = self
+                .rival
+                .as_ref()
+                .is_some_and(|r| r.phase_timer <= 0.0 && self.map.is_active_laser(r.head()));
 
-            match (p1_hit, r_hit) {
-                (Some(pt), Some(_)) => {
-                    self.handle_head_on_draw(pt, audio, silent);
+            match (p1_head_hit, r_head_hit) {
+                (true, true) => {
+                    self.handle_head_on_draw(self.player.head(), audio, silent);
                     return;
                 }
-                (Some(pt), None) => {
-                    self.handle_snake_crash(true, pt, audio, silent);
+                (true, false) => {
+                    self.handle_snake_crash(true, self.player.head(), audio, silent);
                     return;
                 }
-                (None, Some(pt)) => {
-                    self.handle_snake_crash(false, pt, audio, silent);
+                (false, true) => {
+                    if let Some(rh) = self.rival.as_ref().map(SnakeEntity::head) {
+                        self.handle_snake_crash(false, rh, audio, silent);
+                    }
                     return;
                 }
-                (None, None) => {}
+                (false, false) => {}
+            }
+
+            self.check_laser_tail_sever(true, audio, silent);
+            if self.rival.is_some() {
+                self.check_laser_tail_sever(false, audio, silent);
             }
             self.refresh_ai_paths();
         }
@@ -1407,11 +470,11 @@ impl Game {
             }
         }
 
-        let boost_col = self.theme.active.boost_head;
+        let boost_col = self.biome.active.boost_head;
         let second_col = if self.game_mode == GameMode::Local2P {
-            self.theme.active.p2_head
+            self.biome.active.p2_head
         } else {
-            self.theme.active.rival_head
+            self.biome.active.rival_head
         };
 
         let other_body_clone = self.rival.as_ref().map(|r| r.body.clone());
@@ -1526,6 +589,164 @@ impl Game {
         }
     }
 
+    /// Вариант Б для лазеров: попадание по корпусу/хвосту отсекает хвост в точке удара,
+    /// эффектно рассыпая сегменты в искры, вместо нечестной мгновенной смерти.
+    fn check_laser_tail_sever(&mut self, is_player: bool, audio: &mut AudioEngine, silent: bool) {
+        let phasing = if is_player {
+            self.player.phase_timer > 0.0
+        } else {
+            self.rival.as_ref().is_none_or(|r| r.phase_timer > 0.0)
+        };
+        if phasing {
+            return;
+        }
+
+        let hit_info = {
+            let body = if is_player {
+                &self.player.body
+            } else if let Some(r) = &self.rival {
+                &r.body
+            } else {
+                return;
+            };
+            body.iter()
+                .enumerate()
+                .skip(1)
+                .find(|&(_, &seg)| self.map.is_active_laser(seg))
+                .map(|(idx, &pt)| (idx, pt))
+        };
+
+        let Some((hit_idx, hit_pt)) = hit_info else {
+            return;
+        };
+
+        // Если активен заряд PrismShield в Roguelite — блокируем отсечение!
+        if is_player && self.roguelite.laser_shield_charges > 0 {
+            self.roguelite.laser_shield_charges -= 1;
+            self.player.phase_timer = self.player.phase_timer.max(1.8);
+            if !silent {
+                let pos = vec2(hit_pt.x as f32, hit_pt.y as f32);
+                let col = PowerUpKind::Phase.color();
+                self.fx.spawn_shockwave(pos, 3.0, 0.40, col);
+                self.fx.spawn_popup(
+                    pos,
+                    t(self.lang(), "shield_blocked").to_owned(),
+                    1.0,
+                    col,
+                    18.0,
+                );
+                audio.play_panned(
+                    SfxKind::PowerUp,
+                    AudioEngine::pan_from_grid_x(hit_pt.x),
+                    0.38,
+                );
+            }
+            return;
+        }
+
+        let keep_len = hit_idx.max(2);
+        let mut severed_pts = Vec::new();
+        let penalty: u32;
+        {
+            let s = if is_player {
+                &mut self.player
+            } else if let Some(r) = &mut self.rival {
+                r
+            } else {
+                return;
+            };
+            while s.body.len() > keep_len {
+                if let Some(seg) = s.body.pop_back() {
+                    severed_pts.push(seg);
+                }
+            }
+            s.popped_tail = None;
+            s.combo = 0;
+            s.combo_timer = 0.0;
+            penalty = (severed_pts.len() as u32 * 10).min(s.score);
+            s.score = s.score.saturating_sub(penalty);
+        }
+
+        if is_player {
+            self.stats.laser_severs = self.stats.laser_severs.saturating_add(1);
+            self.stats.segments_severed = self
+                .stats
+                .segments_severed
+                .saturating_add(severed_pts.len() as u32);
+            self.stats.last_sever_elapsed = Some(self.stats.elapsed);
+            if self.state == GameState::Playing {
+                self.recorder
+                    .record_ghost_trim(severed_pts.len().min(u8::MAX as usize) as u8);
+            }
+            if self.roguelite.picked_perks.contains(&PerkKind::PhaseReflex) {
+                self.player.phase_timer = (self.player.phase_timer + 2.0).min(PHASE_DURATION * 2.0);
+            }
+        }
+
+        if !silent {
+            if self.state == GameState::Playing && !self.game_mode.is_ai_spectator() {
+                self.hitstop_timer = self.hitstop_timer.max(HITSTOP_SEVER);
+            }
+            let laser_col = self.biome.active.laser;
+            let body_col = if is_player {
+                self.biome.active.player_tail
+            } else {
+                self.biome.active.rival_tail
+            };
+            for &seg in &severed_pts {
+                self.fx.spawn_shatter_segment(
+                    vec2(seg.x as f32, seg.y as f32),
+                    body_col,
+                    laser_col,
+                );
+                self.spring_grid
+                    .apply_explosive_force(cell_center(seg), 24.0, 3.0);
+            }
+            let hpos = vec2(hit_pt.x as f32, hit_pt.y as f32);
+            self.fx.spawn_shockwave(hpos, 3.2, 0.38, laser_col);
+            self.add_shake_scaled(6.5, 10.0);
+            self.fx
+                .trigger_flash(laser_col, 0.16, self.reduced_motion());
+            let label = if penalty > 0 {
+                format!(
+                    "{} -{} (-{penalty})",
+                    t(self.lang(), "tail_severed"),
+                    severed_pts.len()
+                )
+            } else {
+                format!("{} -{}", t(self.lang(), "tail_severed"), severed_pts.len())
+            };
+            self.fx.spawn_popup(hpos, label, 1.15, laser_col, 19.0);
+            audio.play_panned(
+                SfxKind::TailSever,
+                AudioEngine::pan_from_grid_x(hit_pt.x),
+                0.44,
+            );
+        }
+    }
+
+    fn on_boss_cleared(&mut self, audio: &mut AudioEngine, silent: bool) {
+        self.stats.bosses_cleared = self.stats.bosses_cleared.saturating_add(1);
+        self.roguelite.relics_earned = self.roguelite.relics_earned.saturating_add(1);
+        self.roguelite.score_mult *= 1.25;
+        let bonus = (300.0 * self.roguelite.score_mult).round() as u32;
+        self.player.score = self.player.score.saturating_add(bonus);
+        self.player.phase_timer = (self.player.phase_timer + 2.5).min(PHASE_DURATION * 2.0);
+        if !silent {
+            let gold = self.biome.active.bonus;
+            self.fx.spawn_shockwave(vec2(10.0, 10.0), 8.0, 0.72, gold);
+            self.fx.spawn_popup(
+                vec2(10.0, 8.0),
+                format!("{} +{bonus}", t(self.lang(), "boss_cleared")),
+                1.8,
+                gold,
+                22.0,
+            );
+            audio.play(SfxKind::BossClear, 0.46);
+        }
+        self.check_achievements(false, false, audio, silent);
+    }
+
     fn next_powerup_delay(&mut self) -> f32 {
         let raw = self.rng.f32_range(POWERUP_SPAWN_MIN, POWERUP_SPAWN_MAX);
         (raw / self.roguelite.powerup_spawn_mult.max(0.25)).max(3.0)
@@ -1562,8 +783,9 @@ impl Game {
     }
 
     fn pull_point_toward(&self, item: Point, target: Point) -> Option<Point> {
+        let range = MAGNET_RANGE + self.roguelite.magnet_range_bonus;
         let cur_dist = manhattan_dist(item, target, self.wall_mode);
-        if !(2..=MAGNET_RANGE).contains(&cur_dist) {
+        if !(2..=range).contains(&cur_dist) {
             return None;
         }
 
@@ -1611,7 +833,6 @@ impl Game {
                     phase_timer: self.player.phase_timer,
                     tick_duration: self.player.tick_duration,
                     elapsed: self.stats.elapsed,
-                    strategy: self.ai_strategy,
                     last_portal_id: self.player.last_portal_id,
                 };
                 self.ai.choose_direction(&q)
@@ -1622,11 +843,6 @@ impl Game {
             if rival.is_human_p2 {
                 rival.input_queue.pop_front()
             } else {
-                let strat = if self.game_mode.is_ai_spectator() {
-                    self.ai2_strategy
-                } else {
-                    self.ai_strategy
-                };
                 let q = AiQuery {
                     snake: &rival.body,
                     current_dir: rival.direction,
@@ -1643,7 +859,6 @@ impl Game {
                     phase_timer: rival.phase_timer,
                     tick_duration: rival.tick_duration,
                     elapsed: self.stats.elapsed,
-                    strategy: strat,
                     last_portal_id: rival.last_portal_id,
                 };
                 self.ai2.choose_direction(&q)
@@ -1768,6 +983,10 @@ impl Game {
             }
         }
 
+        if is_player && used_portal.is_some() {
+            self.stats.portals_used = self.stats.portals_used.saturating_add(1);
+        }
+
         if !silent {
             let (dx, dy) = dir.delta();
             self.spring_grid.apply_directional_force(
@@ -1800,8 +1019,8 @@ impl Game {
                 );
                 self.fx.spawn_shockwave(
                     vec2(next_head.x as f32, next_head.y as f32),
-                    1.9,
-                    0.34,
+                    2.1,
+                    0.36,
                     pair.color,
                 );
                 audio.play_panned(
@@ -1813,7 +1032,7 @@ impl Game {
                 self.fx.spawn_burst(
                     vec2(next_head.x as f32, next_head.y as f32),
                     6,
-                    self.theme.active.frame_portal_b,
+                    self.biome.active.frame_portal_b,
                     1.8,
                 );
                 self.spring_grid
@@ -1856,14 +1075,12 @@ impl Game {
             }
         }
 
-        // Интерактивная односторонняя буст-плитка
         if let Some(tile) = self.map.boost_tile_at(next_head)
             && tile.dir == dir
         {
             self.on_trigger_boost_tile(is_player, next_head, dir, audio, silent);
         }
 
-        // Механика Near-Miss: опасный проход на ускорении вплотную к стене/лазеру/сопернику
         if (mover_boosting || pad_active) && !phase_active {
             self.check_near_miss(is_player, next_head, dir, audio, silent);
         }
@@ -1894,21 +1111,32 @@ impl Game {
         audio: &mut AudioEngine,
         silent: bool,
     ) {
-        let s = if is_player {
-            &mut self.player
-        } else if let Some(r) = &mut self.rival {
-            r
+        let bonus_pts = if is_player {
+            (BOOST_PAD_SCORE as f32 * self.roguelite.boost_pad_score_mult).round() as u32
         } else {
-            return;
+            BOOST_PAD_SCORE
         };
-        let was_active = s.boost_pad_timer > 0.2;
-        s.boost_pad_timer = BOOST_PAD_DURATION;
-        if !was_active {
-            s.score = s.score.saturating_add(BOOST_PAD_SCORE);
+        let was_active = {
+            let s = if is_player {
+                &mut self.player
+            } else if let Some(r) = &mut self.rival {
+                r
+            } else {
+                return;
+            };
+            let active = s.boost_pad_timer > 0.2;
+            s.boost_pad_timer = BOOST_PAD_DURATION;
+            if !active {
+                s.score = s.score.saturating_add(bonus_pts);
+            }
+            active
+        };
+        if is_player && !was_active {
+            self.stats.boost_pads_used = self.stats.boost_pads_used.saturating_add(1);
         }
         if !silent {
             let dvec = dir.vec2();
-            let col = self.theme.active.frame_portal_b;
+            let col = self.biome.active.frame_portal_b;
             self.fx
                 .spawn_directional_sparks(vec2(at.x as f32, at.y as f32), -dvec, 14, col, 4.6);
             self.spring_grid
@@ -1916,10 +1144,10 @@ impl Game {
             if !was_active {
                 self.fx.spawn_popup(
                     vec2(at.x as f32, at.y as f32),
-                    boost_pad_popup(self.lang()).to_owned(),
+                    format!("{} +{bonus_pts}", t(self.lang(), "boost_pad")),
                     0.75,
                     col,
-                    16.0,
+                    15.0,
                 );
             }
             audio.play_panned(SfxKind::BoostPad, AudioEngine::pan_from_grid_x(at.x), 0.30);
@@ -1972,6 +1200,11 @@ impl Game {
         };
 
         let combo_cap = self.effective_combo_window();
+        let pts = if is_player {
+            (NEAR_MISS_SCORE as f32 * self.roguelite.near_miss_mult).round() as u32
+        } else {
+            NEAR_MISS_SCORE
+        };
         {
             let s = if is_player {
                 &mut self.player
@@ -1981,13 +1214,18 @@ impl Game {
                 return;
             };
             s.near_miss_cooldown = NEAR_MISS_COOLDOWN;
-            s.score = s.score.saturating_add(NEAR_MISS_SCORE);
+            s.score = s.score.saturating_add(pts);
             if s.combo > 0 {
                 s.combo_timer = (s.combo_timer + NEAR_MISS_COMBO_BONUS).min(combo_cap);
             }
         }
         if is_player {
             self.stats.near_misses = self.stats.near_misses.saturating_add(1);
+            if self.roguelite.phase_on_near_miss > 0.0 {
+                self.player.phase_timer = (self.player.phase_timer
+                    + self.roguelite.phase_on_near_miss)
+                    .min(PHASE_DURATION * 2.0);
+            }
         }
 
         if !silent {
@@ -1995,7 +1233,7 @@ impl Game {
                 head.x as f32 + sx as f32 * 0.45,
                 head.y as f32 + sy as f32 * 0.45,
             );
-            let col = self.theme.active.combo_accent;
+            let col = self.biome.active.combo_accent;
             self.fx.spawn_directional_sparks(
                 spark_pos,
                 vec2(-dx as f32 - sx as f32 * 0.4, -dy as f32 - sy as f32 * 0.4),
@@ -2005,10 +1243,10 @@ impl Game {
             );
             self.fx.spawn_popup(
                 spark_pos,
-                near_miss_popup(self.lang()).to_owned(),
+                format!("{} +{pts}", t(self.lang(), "near_miss")),
                 0.72,
                 col,
-                15.0,
+                14.5,
             );
             audio.play_panned(
                 SfxKind::NearMiss,
@@ -2023,6 +1261,11 @@ impl Game {
         let combo_window = self.effective_combo_window();
         let score_mult = self.roguelite.score_mult;
         let combo_mult = self.roguelite.combo_score_mult;
+        let short_tail_bonus = self.roguelite.short_tail_bonus;
+        let drift_bonus = self
+            .roguelite
+            .picked_perks
+            .contains(&PerkKind::AdrenalineDrift);
         let fair_bench = self.game_mode.is_ai_spectator();
 
         let (gained, combo, apples) = {
@@ -2036,13 +1279,27 @@ impl Game {
             s.apples_eaten += 1;
             s.combo = (s.combo + 1).min(MAX_COMBO);
             s.combo_timer = combo_window;
-            // Запускаем световой импульс Digestive Pulse от головы к хвосту
             if s.pulses.len() < 6 {
                 s.pulses.push(0.0);
             }
 
             let combo_bonus = if s.combo > 1 { combo_mult } else { 1.0 };
-            let gained = ((10.0 * s.combo as f32) * score_mult * combo_bonus).round() as u32;
+            let short_mul = if is_player && short_tail_bonus && s.body.len() <= 16 {
+                1.35
+            } else {
+                1.0
+            };
+            let boost_mul = if is_player && drift_bonus && (s.boosting || s.boost_pad_timer > 0.0) {
+                1.30
+            } else {
+                1.0
+            };
+            let gained = ((10.0 * s.combo as f32)
+                * score_mult
+                * combo_bonus
+                * short_mul
+                * boost_mul)
+                .round() as u32;
             s.score = s.score.saturating_add(gained);
 
             let base = if s.is_rival && !s.is_human_p2 && !fair_bench {
@@ -2060,11 +1317,7 @@ impl Game {
             self.stats.apples_eaten = self.stats.apples_eaten.saturating_add(1);
             self.stats.max_combo = self.stats.max_combo.max(combo);
 
-            if self.ai_enabled
-                && self.ai_strategy == AiStrategy::Hamiltonian
-                && !self.map.has_features()
-                && self.rival.is_none()
-            {
+            if self.ai_enabled && self.map.supports_hamiltonian() && self.rival.is_none() {
                 self.ai
                     .mutate_cycle_safe(Some(&self.player.body), &mut self.rng, 6);
             }
@@ -2074,14 +1327,14 @@ impl Game {
             let pos = vec2(at.x as f32, at.y as f32);
             let burst_color = if !is_player {
                 if self.game_mode == GameMode::Local2P {
-                    self.theme.active.p2_head
+                    self.biome.active.p2_head
                 } else {
-                    self.theme.active.rival_head
+                    self.biome.active.rival_head
                 }
             } else if combo >= 4 {
-                self.theme.active.combo_accent
+                self.biome.active.combo_accent
             } else {
-                self.theme.active.apple
+                self.biome.active.apple
             };
 
             self.fx.spawn_burst(pos, 18, burst_color, 4.0);
@@ -2089,7 +1342,7 @@ impl Game {
             self.spring_grid
                 .apply_explosive_force(cell_center(at), 28.0 + combo as f32 * 3.0, 4.4);
             if is_player {
-                self.add_shake_scaled(2.6, 8.0);
+                self.add_shake_scaled(2.4, 7.5);
             }
 
             let label = if combo > 1 {
@@ -2102,7 +1355,7 @@ impl Game {
                 label,
                 0.85,
                 burst_color,
-                if combo >= 3 { 22.0 } else { 18.0 },
+                if combo >= 3 { 20.0 } else { 16.5 },
             );
             audio.play_eat_combo(combo, at.x, if is_player { 0.36 } else { 0.22 });
         }
@@ -2113,7 +1366,8 @@ impl Game {
             return;
         }
 
-        if apples.is_multiple_of(BONUS_EVERY)
+        let bonus_every = self.roguelite.bonus_every_apples.max(2);
+        if apples.is_multiple_of(bonus_every)
             && self.bonus_food.is_none()
             && let Some(bonus_pos) = self.spawn_free_cell()
         {
@@ -2128,7 +1382,7 @@ impl Game {
                     vec2(bonus_pos.x as f32, bonus_pos.y as f32),
                     2.0,
                     0.4,
-                    self.theme.active.bonus,
+                    self.biome.active.bonus,
                 );
                 self.spring_grid
                     .apply_explosive_force(cell_center(bonus_pos), 22.0, 3.8);
@@ -2142,7 +1396,7 @@ impl Game {
             if self.state == GameState::Playing {
                 self.trigger_roguelite_wave(audio, silent);
             } else if self.state == GameState::Replay {
-                self.prepare_roguelite_offer();
+                self.prepare_roguelite_offer(true);
                 if self.ai_enabled {
                     let pick = Autopilot::choose_roguelite_perk(
                         &self.roguelite.offered_perks,
@@ -2159,13 +1413,17 @@ impl Game {
         }
     }
 
-    fn prepare_roguelite_offer(&mut self) {
-        self.roguelite.wave = self.roguelite.wave.saturating_add(1);
+    pub(crate) fn prepare_roguelite_offer(&mut self, advance_wave: bool) {
+        if advance_wave {
+            self.roguelite.wave = self.roguelite.wave.saturating_add(1);
+            self.roguelite.reroll_used_this_wave = false;
+        }
         let mut pool: Vec<PerkKind> = PerkKind::ALL
             .into_iter()
             .filter(|&p| {
                 !(p == PerkKind::ArenaCompression && self.map.shrink_rings >= 2)
                     && !(p == PerkKind::LaserGrid && self.map.lasers.len() >= 6)
+                    && !(p == PerkKind::BloodContract && self.map.lasers.len() >= 6)
             })
             .collect();
         if pool.len() < 3 {
@@ -2176,8 +1434,50 @@ impl Game {
         self.roguelite.selected_offer = 0;
     }
 
+    /// Кнопка REROLL на экране перков: тратит 2 сегмента хвоста (если длина > 6) либо 15% очков.
+    pub(crate) fn reroll_perk_offer(
+        &mut self,
+        audio: &mut AudioEngine,
+        record: bool,
+        silent: bool,
+    ) -> bool {
+        if self.roguelite.reroll_used_this_wave {
+            return false;
+        }
+        if self.player.body.len() > 6 {
+            let mut trimmed = 0u8;
+            for _ in 0..2 {
+                if self.player.body.len() > 4 {
+                    self.player.body.pop_back();
+                    trimmed = trimmed.saturating_add(1);
+                }
+            }
+            self.player.popped_tail = None;
+            if record {
+                self.recorder.record_ghost_trim(trimmed);
+            }
+        } else if self.player.score >= 30 {
+            let cost = ((self.player.score as f32) * 0.15).round() as u32;
+            self.player.score = self.player.score.saturating_sub(cost.max(20));
+        } else {
+            return false;
+        }
+
+        self.roguelite.reroll_used_this_wave = true;
+        if record {
+            self.recorder
+                .record_event(self.sim_tick, 0, ReplayInput::RerollPerks);
+        }
+        self.prepare_roguelite_offer(false);
+        self.ui_anim.trigger_overlay(true, self.reduced_motion());
+        if !silent {
+            audio.play(SfxKind::Reroll, 0.36);
+        }
+        true
+    }
+
     fn trigger_roguelite_wave(&mut self, audio: &mut AudioEngine, silent: bool) {
-        self.prepare_roguelite_offer();
+        self.prepare_roguelite_offer(true);
 
         if self.ai_enabled {
             let pick = Autopilot::choose_roguelite_perk(
@@ -2190,7 +1490,7 @@ impl Game {
         } else {
             self.clear_boosts_for_interrupt(true);
             self.state = GameState::PerkSelect;
-            self.ui_anim.trigger_overlay(true);
+            self.ui_anim.trigger_overlay(true, self.reduced_motion());
             if !silent {
                 audio.play(SfxKind::Perk, 0.36);
             }
@@ -2222,18 +1522,53 @@ impl Game {
 
         let mut map_dirty = false;
         match perk {
-            PerkKind::ComboExtender => {
-                self.roguelite.combo_window_bonus += 2.2;
+            PerkKind::Slipstream => {
+                self.roguelite.near_miss_mult *= 2.0;
                 self.roguelite.score_mult *= 1.15;
-                self.roguelite.speed_mult *= 1.08;
+                self.roguelite.speed_mult *= 1.06;
             }
-            PerkKind::OverclockScore => {
-                self.roguelite.combo_score_mult *= 1.45;
-                self.roguelite.speed_mult *= 1.14;
+            PerkKind::AdrenalineDrift => {
+                self.roguelite.speed_mult *= 1.10;
+                self.roguelite.combo_window_bonus += 1.0;
             }
-            PerkKind::PowerSurge => {
-                self.roguelite.powerup_spawn_mult *= 1.45;
-                self.roguelite.buff_dur_mult *= 1.30;
+            PerkKind::TurboPads => {
+                self.roguelite.boost_pad_score_mult *= 2.5;
+                self.map
+                    .add_roguelite_boost_pads(&forbidden, self.wall_mode, &mut self.rng);
+                map_dirty = true;
+            }
+            PerkKind::RazorEdge => {
+                self.roguelite.phase_on_near_miss += 1.4;
+                let phase = (self.map.lasers.len() as f32) * 2.0;
+                if self
+                    .map
+                    .spawn_laser_barrier(&forbidden, &mut self.rng, phase)
+                {
+                    self.laser_warned.push(false);
+                    map_dirty = true;
+                }
+            }
+            PerkKind::SurgicalBlade => {
+                let mut trimmed = 0u8;
+                for _ in 0..4 {
+                    if self.player.body.len() > 4 {
+                        self.player.body.pop_back();
+                        trimmed = trimmed.saturating_add(1);
+                    }
+                }
+                self.player.popped_tail = None;
+                self.player.score = self.player.score.saturating_add(110);
+                self.roguelite.bonus_ttl_mult = (self.roguelite.bonus_ttl_mult * 0.85).max(0.5);
+                if self.state == GameState::Playing || self.state == GameState::PerkSelect {
+                    self.recorder.record_ghost_trim(trimmed);
+                }
+            }
+            PerkKind::CompactCoil => {
+                self.roguelite.short_tail_bonus = true;
+                self.roguelite.speed_mult *= 1.05;
+            }
+            PerkKind::TailBounty => {
+                self.roguelite.scissors_bonus = self.roguelite.scissors_bonus.saturating_add(25);
                 if self
                     .map
                     .add_roguelite_obstacles(&forbidden, self.wall_mode, head, &mut self.rng)
@@ -2241,9 +1576,15 @@ impl Game {
                     map_dirty = true;
                 }
             }
+            PerkKind::GhostCore => {
+                self.roguelite.buff_dur_mult *= 1.25;
+                self.roguelite.speed_mult *= 1.06;
+                self.roguelite.bonus_ttl_mult = (self.roguelite.bonus_ttl_mult * 0.88).max(0.5);
+                self.player.phase_timer = (self.player.phase_timer + 3.0).min(PHASE_DURATION * 2.0);
+            }
             PerkKind::LaserGrid => {
                 self.roguelite.score_mult *= 1.30;
-                self.player.score = self.player.score.saturating_add(120);
+                self.player.score = self.player.score.saturating_add(130);
                 let phase = (self.map.lasers.len() as f32) * 2.1;
                 if self
                     .map
@@ -2252,6 +1593,48 @@ impl Game {
                     self.laser_warned.push(false);
                     map_dirty = true;
                 }
+            }
+            PerkKind::PhaseReflex => {
+                self.roguelite.speed_mult *= 1.08;
+                self.player.phase_timer = (self.player.phase_timer + 1.8).min(PHASE_DURATION * 2.0);
+            }
+            PerkKind::PrismShield => {
+                self.roguelite.laser_shield_charges =
+                    self.roguelite.laser_shield_charges.saturating_add(2);
+                self.roguelite.score_mult *= 1.20;
+                self.roguelite.speed_mult *= 1.08;
+                let phase = (self.map.lasers.len() as f32) * 1.9;
+                if self
+                    .map
+                    .spawn_laser_barrier(&forbidden, &mut self.rng, phase)
+                {
+                    self.laser_warned.push(false);
+                    map_dirty = true;
+                }
+            }
+            PerkKind::HyperFlow => {
+                self.roguelite.combo_window_bonus += 2.2;
+                self.roguelite.score_mult *= 1.15;
+                self.roguelite.speed_mult *= 1.08;
+            }
+            PerkKind::Overclock => {
+                self.roguelite.combo_score_mult *= 1.45;
+                self.roguelite.speed_mult *= 1.14;
+            }
+            PerkKind::MagnetPulse => {
+                self.roguelite.magnet_range_bonus += 3;
+                self.player.magnet_timer =
+                    (self.player.magnet_timer + 4.0).min(MAGNET_DURATION * 2.0);
+                if self
+                    .map
+                    .add_roguelite_obstacles(&forbidden, self.wall_mode, head, &mut self.rng)
+                {
+                    map_dirty = true;
+                }
+            }
+            PerkKind::GoldenHarvest => {
+                self.roguelite.bonus_every_apples = self.roguelite.bonus_every_apples.min(3);
+                self.roguelite.bonus_ttl_mult = (self.roguelite.bonus_ttl_mult * 0.82).max(0.5);
             }
             PerkKind::ArenaCompression => {
                 self.roguelite.score_mult *= 1.50;
@@ -2274,15 +1657,31 @@ impl Game {
                     map_dirty = true;
                 }
             }
-            PerkKind::PhaseMaster => {
-                self.roguelite.buff_dur_mult *= 1.25;
-                self.roguelite.speed_mult *= 1.06;
-                self.roguelite.bonus_ttl_mult = (self.roguelite.bonus_ttl_mult * 0.88).max(0.5);
-                self.player.phase_timer = (self.player.phase_timer + 3.0).min(PHASE_DURATION * 2.0);
+            PerkKind::PowerSurge => {
+                self.roguelite.powerup_spawn_mult *= 1.45;
+                self.roguelite.buff_dur_mult *= 1.30;
+                if self
+                    .map
+                    .add_roguelite_obstacles(&forbidden, self.wall_mode, head, &mut self.rng)
+                {
+                    map_dirty = true;
+                }
+            }
+            PerkKind::BloodContract => {
+                self.roguelite.score_mult *= 1.75;
+                self.player.score = self.player.score.saturating_add(200);
+                self.roguelite.speed_mult *= 1.18;
+                let phase = (self.map.lasers.len() as f32) * 1.7;
+                if self
+                    .map
+                    .spawn_laser_barrier(&forbidden, &mut self.rng, phase)
+                {
+                    self.laser_warned.push(false);
+                    map_dirty = true;
+                }
             }
         }
 
-        // Проверка и активация парных синергий
         let unlocked = unlock_new_synergies(
             &mut self.roguelite,
             &mut self.player.phase_timer,
@@ -2291,6 +1690,8 @@ impl Game {
 
         if map_dirty {
             self.map_version = self.map_version.wrapping_add(1);
+            self.ai
+                .rebuild_for_map(&self.map, Some(&self.player.body), &mut self.rng);
             if self
                 .food
                 .is_some_and(|f| self.map.is_solid(f) || self.map.is_laser_cell(f))
@@ -2329,18 +1730,14 @@ impl Game {
             }
         }
 
-        // Каждую 3-ю волну запускаем мини-ивент арены (импульсы или дрон-охотник)
-        let spawned_event = if self.roguelite.wave.is_multiple_of(3) {
-            self.arena_events.trigger_wave_event(
-                self.roguelite.wave,
-                &self.map,
-                &self.player.body,
-                self.wall_mode,
-                &mut self.rng,
-            )
-        } else {
-            None
-        };
+        // Каждая 5-я волна — Босс-ивент; каждая 3-я — мини-ивент арены
+        let spawned_event = self.arena_events.trigger_wave_event(
+            self.roguelite.wave,
+            &self.map,
+            &self.player.body,
+            self.wall_mode,
+            &mut self.rng,
+        );
 
         if !silent {
             let lang = self.lang();
@@ -2351,7 +1748,7 @@ impl Game {
                 perk_title(lang, perk).to_owned(),
                 1.2,
                 perk.color(),
-                21.0,
+                19.0,
             );
             self.spring_grid
                 .apply_explosive_force(cell_center(head), 45.0, 6.0);
@@ -2369,7 +1766,7 @@ impl Game {
                         synergy_title(lang, syn).to_owned(),
                         1.6,
                         syn.color(),
-                        22.0,
+                        20.0,
                     );
                 }
             } else if perk.rarity() != PerkRarity::Common {
@@ -2380,17 +1777,23 @@ impl Game {
 
             if let Some(ev_kind) = spawned_event {
                 let label = match ev_kind {
-                    ArenaEventKind::PulseStrikes => event_pulse_label(lang),
-                    ArenaEventKind::HunterDrone => event_drone_label(lang),
+                    ArenaEventKind::PulseStrikes => t(lang, "event_pulse"),
+                    ArenaEventKind::HunterDrone => t(lang, "event_drone"),
+                    ArenaEventKind::BossLaserSweep => t(lang, "boss_sweep"),
+                    ArenaEventKind::BossGuardian => t(lang, "boss_guardian"),
                 };
                 self.fx.spawn_popup(
                     vec2(10.0, 3.0),
                     label.to_owned(),
-                    1.8,
-                    self.theme.active.laser,
-                    20.0,
+                    2.0,
+                    self.biome.active.laser,
+                    19.0,
                 );
-                audio.play_panned(SfxKind::LaserWarn, 0.0, 0.32);
+                if ev_kind.is_boss() {
+                    audio.play(SfxKind::BossWarn, 0.46);
+                } else {
+                    audio.play_panned(SfxKind::LaserWarn, 0.0, 0.32);
+                }
             }
         }
 
@@ -2398,6 +1801,7 @@ impl Game {
             self.state = GameState::Playing;
             self.trigger_countdown(audio);
         }
+        self.check_achievements(false, false, audio, silent);
         self.refresh_ai_paths();
     }
 
@@ -2434,15 +1838,15 @@ impl Game {
                 self.hitstop_timer = self.hitstop_timer.max(HITSTOP_BONUS);
             }
             let pos = vec2(at.x as f32, at.y as f32);
-            let gold = self.theme.active.bonus;
+            let gold = self.biome.active.bonus;
             self.fx.spawn_burst(pos, 32, gold, 5.4);
             self.fx.spawn_shockwave(pos, 4.0, 0.48, gold);
-            self.add_shake_scaled(5.0, 10.0);
-            self.fx.trigger_flash(gold, 0.14);
+            self.add_shake_scaled(4.5, 9.0);
+            self.fx.trigger_flash(gold, 0.14, self.reduced_motion());
             self.spring_grid
                 .apply_explosive_force(cell_center(at), 52.0, 6.2);
             self.fx
-                .spawn_popup(pos, format!("+{gained}!"), 1.05, gold, 23.0);
+                .spawn_popup(pos, format!("+{gained}!"), 1.05, gold, 21.0);
             audio.play_panned(SfxKind::Bonus, AudioEngine::pan_from_grid_x(at.x), 0.40);
         }
     }
@@ -2459,9 +1863,13 @@ impl Game {
         self.powerup_spawn_timer = self.next_powerup_delay();
         if is_player {
             self.stats.powerups_collected = self.stats.powerups_collected.saturating_add(1);
+            if self.roguelite.picked_perks.contains(&PerkKind::PhaseReflex) {
+                self.player.phase_timer = (self.player.phase_timer + 2.0).min(PHASE_DURATION * 2.0);
+            }
         }
 
         let dur_mult = self.roguelite.buff_dur_mult;
+        let scissors_bonus = self.roguelite.scissors_bonus;
         let pos = vec2(at.x as f32, at.y as f32);
         let col = kind.color();
         let pan = AudioEngine::pan_from_grid_x(at.x);
@@ -2470,7 +1878,7 @@ impl Game {
         if !silent {
             self.fx.spawn_burst(pos, 26, col, 4.8);
             self.fx.spawn_shockwave(pos, 3.4, 0.45, col);
-            self.add_shake_scaled(3.5, 9.0);
+            self.add_shake_scaled(3.2, 8.0);
             self.spring_grid
                 .apply_explosive_force(cell_center(at), 44.0, 5.4);
         }
@@ -2480,13 +1888,13 @@ impl Game {
                 self.slowmo_timer = SLOWMO_DURATION * dur_mult;
                 self.slowmo_by_player = is_player;
                 if !silent {
-                    self.fx.trigger_flash(col, 0.14);
+                    self.fx.trigger_flash(col, 0.14, self.reduced_motion());
                     self.fx.spawn_popup(
                         pos,
                         format!("{}!", powerup_label(lang, kind)),
                         1.1,
                         col,
-                        21.0,
+                        19.0,
                     );
                     audio.play(SfxKind::SlowMo, 0.42);
                 }
@@ -2501,13 +1909,13 @@ impl Game {
                 };
                 s.phase_timer = PHASE_DURATION * dur_mult;
                 if !silent {
-                    self.fx.trigger_flash(col, 0.12);
+                    self.fx.trigger_flash(col, 0.12, self.reduced_motion());
                     self.fx.spawn_popup(
                         pos,
                         format!("{}!", powerup_label(lang, kind)),
                         1.1,
                         col,
-                        21.0,
+                        19.0,
                     );
                     audio.play_panned(SfxKind::PowerUp, pan, 0.38);
                 }
@@ -2528,7 +1936,7 @@ impl Game {
                         format!("{}!", powerup_label(lang, kind)),
                         1.1,
                         col,
-                        21.0,
+                        19.0,
                     );
                     audio.play_panned(SfxKind::PowerUp, pan, 0.38);
                 }
@@ -2551,10 +1959,11 @@ impl Game {
                         }
                     }
                     s.popped_tail = None;
+                    let per_seg = 25 + if is_player { scissors_bonus } else { 0 };
                     let pts = if trimmed_cells.is_empty() {
-                        40
+                        40 + if is_player { scissors_bonus } else { 0 }
                     } else {
-                        trimmed_cells.len() as u32 * 25
+                        trimmed_cells.len() as u32 * per_seg
                     };
                     s.score = s.score.saturating_add(pts);
                     pts
@@ -2576,45 +1985,47 @@ impl Game {
                     } else {
                         format!("-{} +{bonus_pts}", trimmed_cells.len())
                     };
-                    self.fx.spawn_popup(pos, text, 1.1, col, 20.0);
+                    self.fx.spawn_popup(pos, text, 1.1, col, 18.5);
                     audio.play_panned(SfxKind::Scissors, pan, 0.42);
                 }
             }
         }
     }
 
-    fn finalize_run_records(&mut self, won: bool) {
-        if self.state == GameState::Replay {
-            return;
+    fn complete_challenge(&mut self, won: bool, audio: &mut AudioEngine, silent: bool) {
+        self.player.boosting = false;
+        self.player.tick_progress = 1.0;
+        self.player.ai_path.clear();
+        if let Some(r) = &mut self.rival {
+            r.boosting = false;
+            r.tick_progress = 1.0;
+            r.ai_path.clear();
         }
-        let replay = self.recorder.finalize(self.player.score, self.sim_tick);
-        self.last_replay = Some(replay.clone());
-
-        if self.game_mode == GameMode::Daily {
-            let dk = self.daily_info.date_key.clone();
-            self.save.update_daily_record(
-                &dk,
-                self.player.score,
-                self.stats.max_length,
-                self.stats.max_combo,
-                won,
-                Some(replay),
-            );
+        self.outcome = Some(if won {
+            MatchOutcome::ChallengeWin
         } else {
-            let key = self.current_mode_key();
-            self.save.update_record(
-                &key,
-                self.player.score,
-                self.stats.max_length,
-                self.stats.max_combo,
-                won,
-                Some(replay),
-            );
-            if won && self.game_mode == GameMode::VsAi {
-                self.save.vs_ai_wins = self.save.vs_ai_wins.saturating_add(1);
+            MatchOutcome::ChallengeFail
+        });
+        self.finalize_run_records(won, false, audio);
+        self.state = if won {
+            GameState::Won
+        } else {
+            GameState::GameOver
+        };
+        self.focus_idx = 0;
+        self.ui_anim.trigger_overlay(false, self.reduced_motion());
+        if !silent {
+            let head = self.player.head();
+            let pos = vec2(head.x as f32, head.y as f32);
+            if won {
+                self.fx.spawn_burst(pos, 42, self.biome.active.bonus, 5.5);
+                self.fx
+                    .spawn_shockwave(pos, 5.0, 0.55, self.biome.active.bonus);
+                audio.play(SfxKind::Win, 0.46);
+            } else {
+                audio.play(SfxKind::Crash, 0.42);
             }
         }
-        self.save.save();
     }
 
     fn handle_snake_crash(
@@ -2655,47 +2066,66 @@ impl Game {
             return;
         }
 
-        if is_player {
-            self.outcome = Some(match self.game_mode {
-                GameMode::VsAi | GameMode::AiSpectator => MatchOutcome::AiWinPlayerCrash,
-                GameMode::Local2P => MatchOutcome::P2WinP1Crash,
-                GameMode::Solo | GameMode::Roguelite | GameMode::Daily => MatchOutcome::SoloCrash,
-            });
-            self.finalize_run_records(false);
-            self.state = GameState::GameOver;
-            self.ui_anim.trigger_overlay(false);
-
-            if !silent {
-                self.hitstop_timer = self.hitstop_timer.max(HITSTOP_CRASH);
-                let red = Color::from_rgba(248, 113, 113, 255);
-                self.add_shake_scaled(12.0, 12.0);
-                self.fx.trigger_flash(red, 0.28);
-                self.fx.spawn_burst(pos, 42, red, 5.8);
-                self.fx.spawn_shockwave(pos, 3.8, 0.45, red);
-                audio.play_panned(SfxKind::Crash, pan, 0.45);
-            }
+        let (pending_outcome, pending_won) = if is_player {
+            let out = if self.active_challenge.is_some() {
+                MatchOutcome::ChallengeFail
+            } else {
+                match self.game_mode {
+                    GameMode::VsAi | GameMode::AiSpectator => MatchOutcome::AiWinPlayerCrash,
+                    GameMode::Local2P => MatchOutcome::P2WinP1Crash,
+                    _ => MatchOutcome::SoloCrash,
+                }
+            };
+            (out, false)
         } else {
-            self.outcome = Some(if self.game_mode == GameMode::Local2P {
+            let out = if self.active_challenge.is_some() {
+                MatchOutcome::ChallengeWin
+            } else if self.game_mode == GameMode::Local2P {
                 MatchOutcome::P1WinP2Crash
             } else {
                 MatchOutcome::PlayerWinRivalCrash
-            });
-            self.finalize_run_records(true);
-            self.state = GameState::Won;
-            self.ui_anim.trigger_overlay(false);
+            };
+            (out, true)
+        };
 
-            if !silent {
-                self.hitstop_timer = self.hitstop_timer.max(HITSTOP_CRASH);
-                let green = self.theme.active.player_head;
+        // Запускаем кинематографичную секвенцию смерти (~0.62с) вместо мгновенного меню
+        let dur = if self.game_mode.is_ai_spectator() && self.spectator_speed >= 8.0 {
+            0.18
+        } else {
+            DEATH_SEQ_DURATION
+        };
+        self.death_seq = Some(crate::types::DeathSequence {
+            impact_pos: at,
+            timer: 0.0,
+            duration: dur,
+            shattered_count: 0,
+            player_died: is_player,
+            pending_outcome,
+            pending_won,
+        });
+        self.state = GameState::Dying;
+        self.sim_accum = 0.0;
+
+        if !silent {
+            self.hitstop_timer = self.hitstop_timer.max(HITSTOP_CRASH);
+            if is_player {
+                let red = Color::from_rgba(248, 113, 113, 255);
+                self.add_shake_scaled(11.0, 12.0);
+                self.fx.trigger_flash(red, 0.24, self.reduced_motion());
+                self.fx.spawn_burst(pos, 36, red, 5.5);
+                self.fx.spawn_shockwave(pos, 4.0, 0.48, red);
+                audio.play_panned(SfxKind::Crash, pan, 0.45);
+            } else {
+                let green = self.biome.active.player_head;
                 let orange = if self.game_mode == GameMode::Local2P {
-                    self.theme.active.p2_head
+                    self.biome.active.p2_head
                 } else {
-                    self.theme.active.rival_head
+                    self.biome.active.rival_head
                 };
-                self.add_shake_scaled(9.0, 11.0);
-                self.fx.trigger_flash(green, 0.20);
-                self.fx.spawn_burst(pos, 44, orange, 5.8);
-                self.fx.spawn_shockwave(pos, 4.2, 0.5, green);
+                self.add_shake_scaled(8.5, 10.5);
+                self.fx.trigger_flash(green, 0.18, self.reduced_motion());
+                self.fx.spawn_burst(pos, 38, orange, 5.5);
+                self.fx.spawn_shockwave(pos, 4.2, 0.50, green);
                 audio.play(SfxKind::Win, 0.45);
             }
         }
@@ -2710,24 +2140,32 @@ impl Game {
             self.sim_accum = 0.0;
             return;
         }
-        self.outcome = Some(MatchOutcome::DrawHeadOn);
-        self.finalize_run_records(false);
-        self.state = GameState::GameOver;
-        self.ui_anim.trigger_overlay(false);
         self.player.boosting = false;
         self.player.tick_progress = 1.0;
         if let Some(r) = &mut self.rival {
             r.boosting = false;
             r.tick_progress = 1.0;
         }
+        self.death_seq = Some(crate::types::DeathSequence {
+            impact_pos: at,
+            timer: 0.0,
+            duration: DEATH_SEQ_DURATION,
+            shattered_count: 0,
+            player_died: true,
+            pending_outcome: MatchOutcome::DrawHeadOn,
+            pending_won: false,
+        });
+        self.state = GameState::Dying;
+        self.sim_accum = 0.0;
+
         if !silent {
             self.hitstop_timer = self.hitstop_timer.max(HITSTOP_CRASH);
             let pos = vec2(at.x as f32, at.y as f32);
-            let amber = self.theme.active.bonus;
-            self.add_shake_scaled(12.0, 12.0);
-            self.fx.trigger_flash(amber, 0.25);
-            self.fx.spawn_burst(pos, 44, amber, 5.8);
-            self.fx.spawn_shockwave(pos, 4.2, 0.5, amber);
+            let amber = self.biome.active.bonus;
+            self.add_shake_scaled(11.0, 12.0);
+            self.fx.trigger_flash(amber, 0.22, self.reduced_motion());
+            self.fx.spawn_burst(pos, 40, amber, 5.5);
+            self.fx.spawn_shockwave(pos, 4.2, 0.50, amber);
             self.spring_grid
                 .apply_explosive_force(cell_center(at), 72.0, 8.0);
             audio.play_panned(SfxKind::Crash, AudioEngine::pan_from_grid_x(at.x), 0.45);
@@ -2751,7 +2189,7 @@ impl Game {
         self.player.ai_path.clear();
 
         let pos = vec2(at.x as f32, at.y as f32);
-        let green = self.theme.active.player_head;
+        let green = self.biome.active.player_head;
         if !silent {
             self.spring_grid
                 .apply_explosive_force(cell_center(at), 60.0, 9.0);
@@ -2765,39 +2203,37 @@ impl Game {
                 } else {
                     MatchOutcome::ScoreWinPlayer
                 });
-                self.finalize_run_records(true);
+                self.finalize_run_records(true, false, audio);
                 self.state = GameState::Won;
-                self.ui_anim.trigger_overlay(false);
-                if !silent {
-                    self.fx.spawn_burst(pos, 48, green, 6.0);
-                    audio.play(SfxKind::Win, 0.45);
-                }
             } else if rival.score > self.player.score {
                 self.outcome = Some(if is_2p {
                     MatchOutcome::ScoreWinP2
                 } else {
                     MatchOutcome::ScoreWinAi
                 });
-                self.finalize_run_records(false);
+                self.finalize_run_records(false, false, audio);
                 self.state = GameState::GameOver;
-                self.ui_anim.trigger_overlay(false);
-                if !silent {
-                    audio.play_panned(SfxKind::Crash, AudioEngine::pan_from_grid_x(at.x), 0.42);
-                }
             } else {
                 self.outcome = Some(MatchOutcome::ScoreDraw);
-                self.finalize_run_records(false);
+                self.finalize_run_records(false, false, audio);
                 self.state = GameState::GameOver;
-                self.ui_anim.trigger_overlay(false);
-                if !silent {
-                    audio.play(SfxKind::Win, 0.35);
-                }
+            }
+            self.focus_idx = 0;
+            self.ui_anim.trigger_overlay(false, self.reduced_motion());
+            if !silent {
+                self.fx.spawn_burst(pos, 48, green, 6.0);
+                audio.play(SfxKind::Win, 0.45);
             }
         } else {
-            self.outcome = Some(MatchOutcome::SoloWin);
-            self.finalize_run_records(true);
+            self.outcome = Some(if self.active_challenge.is_some() {
+                MatchOutcome::ChallengeWin
+            } else {
+                MatchOutcome::SoloWin
+            });
+            self.finalize_run_records(true, true, audio);
             self.state = GameState::Won;
-            self.ui_anim.trigger_overlay(false);
+            self.focus_idx = 0;
+            self.ui_anim.trigger_overlay(false, self.reduced_motion());
             if !silent {
                 self.fx.spawn_burst(pos, 48, green, 6.0);
                 audio.play(SfxKind::Win, 0.45);
@@ -2833,7 +2269,6 @@ fn update_snake_timers(
         s.boost_pad_timer = (s.boost_pad_timer - dt).max(0.0);
     }
 
-    // Продвижение энергетических импульсов Digestive Pulse от 0.0 к 1.0
     if !s.pulses.is_empty() {
         let travel_rate = (2.1 - (s.body.len() as f32 * 0.012)).clamp(0.75, 2.0);
         for p in &mut s.pulses {

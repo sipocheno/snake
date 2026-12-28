@@ -1,8 +1,11 @@
+mod achievements;
 mod ai;
 mod audio;
+mod biomes;
+mod challenges;
+mod font;
 mod fx;
 mod game;
-mod game_input;
 mod gfx;
 mod grid;
 mod i18n;
@@ -13,10 +16,8 @@ mod replay;
 mod rng;
 mod roguelite;
 mod storage;
-mod theme;
 mod types;
 mod ui;
-mod vector_font;
 
 #[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
@@ -35,7 +36,7 @@ use crate::audio::AudioEngine;
 use crate::game::Game;
 use crate::gfx::{FrameParams, Renderer, ShapeBatch};
 use crate::input::InputState;
-use crate::render::{build_debug_overlay, build_scene_batch, collect_lights};
+use crate::render::{build_debug_overlay, build_scene_batch, collect_lights, collect_refracts};
 use crate::storage::SaveData;
 use crate::types::{BoardLayout, lerp_color};
 
@@ -52,6 +53,7 @@ struct App {
     hdr_shapes: ShapeBatch,
     debug_shapes: ShapeBatch,
 
+    occluded: bool,
     start_time: Instant,
     last_frame: Instant,
     fps_accum: f32,
@@ -81,6 +83,7 @@ impl App {
             game,
             hdr_shapes: ShapeBatch::new(),
             debug_shapes: ShapeBatch::new(),
+            occluded: false,
             start_time: now,
             last_frame: now,
             fps_accum: 0.0,
@@ -89,18 +92,26 @@ impl App {
         }
     }
 
-    fn toggle_fullscreen(&self) {
+    fn toggle_fullscreen(&mut self) {
         let Some(win) = &self.window else {
             return;
         };
-        if win.fullscreen().is_some() {
+        let now_fs = if win.fullscreen().is_some() {
             win.set_fullscreen(None);
+            false
         } else {
             win.set_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
+            true
+        };
+        self.game.save.settings.fullscreen = now_fs;
+        self.game.persist_settings(&self.audio);
     }
 
-    fn update_and_render(&mut self) {
+    fn update_and_render(&mut self, event_loop: &ActiveEventLoop) {
+        if self.occluded {
+            return;
+        }
+
         #[cfg(target_arch = "wasm32")]
         if self.renderer.is_none()
             && let Some(r) = self.pending_renderer.borrow_mut().take()
@@ -129,13 +140,19 @@ impl App {
             self.fps_frames = 0;
         }
 
-        // Опрос геймпада + обработка ввода + симуляция
         self.input.poll_gamepad();
         if self.input.fullscreen_toggled() {
             self.toggle_fullscreen();
         }
         self.game
             .handle_input(&self.input, &mut self.audio, screen_w, screen_h);
+
+        if self.game.quit_requested {
+            self.game.persist_settings(&self.audio);
+            event_loop.exit();
+            return;
+        }
+
         self.game.update(raw_dt, &mut self.audio);
 
         let mouse = self.input.mouse_pos;
@@ -163,17 +180,19 @@ impl App {
             &mut self.hdr_shapes,
         );
 
-        let mut beat_pal = self.game.theme.active;
-        if beat > 0.01 {
+        let mut beat_pal = self.game.biome.active;
+        if beat > 0.01 && !self.game.reduced_motion() {
             beat_pal.ambient_light =
-                lerp_color(beat_pal.ambient_light, beat_pal.frame_portal_b, beat * 0.24);
+                lerp_color(beat_pal.ambient_light, beat_pal.lantern_warm, beat * 0.20);
         }
         let lights = collect_lights(&self.game, &beat_pal, p_alpha, r_alpha, time, beat);
+        let (refracts, refract_count) = collect_refracts(&self.game, &layout);
 
         let debug_blit = build_debug_overlay(
             &self.game,
             &layout,
             self.fps,
+            renderer.hdr_format_name(),
             renderer.is_bloom_active(),
             renderer.debug_mip_sizes(),
             &mut self.debug_shapes,
@@ -181,18 +200,21 @@ impl App {
 
         let frame_params = FrameParams {
             layout: &layout,
-            theme_id: self.game.theme.id,
+            biome: self.game.biome.id,
             pal: &beat_pal,
             lights: &lights,
-            lighting_enabled: self.game.lighting_enabled,
-            postfx_mode: self.game.postfx_mode,
+            lighting_enabled: self.game.save.settings.lighting_enabled,
+            postfx_mode: self.game.save.settings.postfx_mode,
             bloom_intensity: self.game.save.settings.bloom_intensity,
+            backdrop_brightness: self.game.save.settings.backdrop_brightness,
+            reduced_motion: self.game.reduced_motion(),
             time,
             beat,
-            combo_heat: self.game.theme.combo_heat,
+            combo_heat: self.game.biome.combo_heat,
             slowmo: self.game.slowmo_factor(),
             shake: self.game.fx.shake,
-            dpi_scale: scale as f32,
+            refracts,
+            refract_count,
             world_split,
             debug_blit,
         };
@@ -201,16 +223,89 @@ impl App {
     }
 }
 
+/// Процедурная 64×64 иконка окна (нефритовая змейка + золотой лотос, без внешних файлов).
+#[cfg(not(target_arch = "wasm32"))]
+fn create_window_icon() -> Option<winit::window::Icon> {
+    const SZ: u32 = 64;
+    let mut rgba = vec![0u8; (SZ * SZ * 4) as usize];
+
+    for y in 0..SZ {
+        for x in 0..SZ {
+            let nx = (x as f32 + 0.5) / SZ as f32 * 2.0 - 1.0;
+            let ny = (y as f32 + 0.5) / SZ as f32 * 2.0 - 1.0;
+
+            // Скруглённый тёмно-нефритовый медальон
+            let qx = nx.abs() - 0.72;
+            let qy = ny.abs() - 0.72;
+            let box_d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - 0.22;
+
+            let idx = ((y * SZ + x) * 4) as usize;
+            if box_d > 0.02 {
+                continue;
+            }
+
+            let alpha = ((0.02 - box_d) / 0.04).clamp(0.0, 1.0);
+            let mut r = 16.0f32;
+            let mut g = 30.0f32;
+            let mut b = 26.0f32;
+
+            // Золотая окантовка
+            if box_d > -0.07 {
+                r = 228.0;
+                g = 186.0;
+                b = 92.0;
+            }
+
+            // Изогнутое нефритовое тело змейки (S-кривая)
+            let curve_x = (ny * 3.4).sin() * 0.36;
+            let d_body = (nx - curve_x).abs();
+            if ny.abs() < 0.62 && d_body < 0.20 {
+                let cyl = (1.0 - (d_body / 0.20).powi(2)).max(0.0).sqrt();
+                r = 46.0 + 48.0 * cyl;
+                g = 156.0 + 78.0 * cyl;
+                b = 112.0 + 52.0 * cyl;
+            }
+
+            // Алый лотос в правом верхнем углу
+            let d_fruit = (nx - 0.42).hypot(ny + 0.42);
+            if d_fruit < 0.19 {
+                let s = (1.0 - d_fruit / 0.19).clamp(0.0, 1.0);
+                r = 228.0 + 24.0 * s;
+                g = 68.0 + 60.0 * s;
+                b = 76.0 + 28.0 * s;
+            }
+
+            rgba[idx] = r.clamp(0.0, 255.0) as u8;
+            rgba[idx + 1] = g.clamp(0.0, 255.0) as u8;
+            rgba[idx + 2] = b.clamp(0.0, 255.0) as u8;
+            rgba[idx + 3] = (alpha * 255.0) as u8;
+        }
+    }
+
+    winit::window::Icon::from_rgba(rgba, SZ, SZ).ok()
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
 
-        let attrs = Window::default_attributes()
-            .with_title("Neon Snake")
-            .with_inner_size(LogicalSize::new(800.0, 880.0))
-            .with_min_inner_size(LogicalSize::new(420.0, 480.0));
+        let win_w = self.game.save.settings.window_width as f64;
+        let win_h = self.game.save.settings.window_height as f64;
+
+        let mut attrs = Window::default_attributes()
+            .with_title("Serpent Sanctuary")
+            .with_inner_size(LogicalSize::new(win_w, win_h))
+            .with_min_inner_size(LogicalSize::new(480.0, 520.0));
+
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            attrs = attrs.with_window_icon(create_window_icon());
+            if self.game.save.settings.fullscreen {
+                attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+        }
 
         let Ok(window) = event_loop.create_window(attrs) else {
             event_loop.exit();
@@ -286,9 +381,31 @@ impl ApplicationHandler for App {
                 self.game.persist_settings(&self.audio);
                 event_loop.exit();
             }
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                if occluded {
+                    event_loop.set_control_flow(ControlFlow::Wait);
+                } else {
+                    self.last_frame = Instant::now();
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                    if let Some(win) = &self.window {
+                        win.request_redraw();
+                    }
+                }
+            }
             WindowEvent::Resized(new_size) => {
                 if let Some(renderer) = &mut self.renderer {
                     renderer.on_resize(new_size.width, new_size.height);
+                }
+                if let Some(win) = &self.window
+                    && win.fullscreen().is_none()
+                    && new_size.width > 0
+                    && new_size.height > 0
+                {
+                    let lw = (new_size.width as f64 / scale).round() as u32;
+                    let lh = (new_size.height as f64 / scale).round() as u32;
+                    self.game.save.settings.window_width = lw.clamp(520, 3840);
+                    self.game.save.settings.window_height = lh.clamp(560, 2160);
                 }
             }
             WindowEvent::ScaleFactorChanged { .. } => {
@@ -298,14 +415,16 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                self.update_and_render();
+                self.update_and_render(event_loop);
             }
             _ => {}
         }
     }
 
     fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(win) = &self.window {
+        if !self.occluded
+            && let Some(win) = &self.window
+        {
             win.request_redraw();
         }
     }

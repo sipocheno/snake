@@ -1,18 +1,23 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
 use serde::{Deserialize, Serialize};
 
+use crate::achievements::{AchievementId, is_skin_unlocked};
 use crate::types::{
-    AiStrategy, GameMode, MapMode, PostFxMode, ReplayData, SAVE_SCHEMA_VERSION, SpeedPreset,
-    ThemeId, UserSettings, WallMode,
+    BiomeId, GameMode, MapMode, ReplayData, SAVE_SCHEMA_VERSION, SnakeSkin, SpeedPreset,
+    UserSettings, WallMode,
 };
+
+const REPLAY_CODE_PREFIX: &str = "SNK4:";
 
 fn default_true() -> bool {
     true
-}
-
-fn default_ai2() -> AiStrategy {
-    AiStrategy::Voronoi
 }
 
 fn default_schema() -> u32 {
@@ -48,13 +53,8 @@ pub struct SaveData {
     pub wall_mode: WallMode,
     pub game_mode: GameMode,
     pub map_mode: MapMode,
-    pub postfx_mode: PostFxMode,
-    pub theme: ThemeId,
-    pub ai_strategy: AiStrategy,
-    #[serde(default = "default_ai2")]
-    pub ai2_strategy: AiStrategy,
-    #[serde(default = "default_true")]
-    pub lighting_enabled: bool,
+    pub biome: BiomeId,
+    pub active_skin: SnakeSkin,
     pub lasers_enabled: bool,
     #[serde(default = "default_true")]
     pub music_enabled: bool,
@@ -64,6 +64,9 @@ pub struct SaveData {
     pub best_replays: BTreeMap<String, ReplayData>,
     pub daily_records: BTreeMap<String, ModeRecord>,
     pub daily_replays: BTreeMap<String, ReplayData>,
+    pub completed_challenges: BTreeSet<u8>,
+    pub challenge_best_secs: BTreeMap<u8, f32>,
+    pub unlocked_achievements: BTreeSet<AchievementId>,
 }
 
 impl Default for SaveData {
@@ -74,13 +77,10 @@ impl Default for SaveData {
             vs_ai_wins: 0,
             speed_preset: SpeedPreset::default(),
             wall_mode: WallMode::default(),
-            game_mode: GameMode::default(),
+            game_mode: GameMode::Solo,
             map_mode: MapMode::default(),
-            postfx_mode: PostFxMode::default(),
-            theme: ThemeId::default(),
-            ai_strategy: AiStrategy::default(),
-            ai2_strategy: AiStrategy::Voronoi,
-            lighting_enabled: true,
+            biome: BiomeId::default(),
+            active_skin: SnakeSkin::BiomeNative,
             lasers_enabled: false,
             music_enabled: true,
             muted: false,
@@ -89,6 +89,9 @@ impl Default for SaveData {
             best_replays: BTreeMap::new(),
             daily_records: BTreeMap::new(),
             daily_replays: BTreeMap::new(),
+            completed_challenges: BTreeSet::new(),
+            challenge_best_secs: BTreeMap::new(),
+            unlocked_achievements: BTreeSet::new(),
         }
     }
 }
@@ -143,6 +146,14 @@ impl SaveData {
             self.daily_replays.get(key).cloned()
         } else {
             self.best_replays.get(key).cloned()
+        }
+    }
+
+    pub fn mark_challenge_completed(&mut self, id: u8, elapsed_secs: f32) {
+        self.completed_challenges.insert(id);
+        let entry = self.challenge_best_secs.entry(id).or_insert(elapsed_secs);
+        if elapsed_secs < *entry {
+            *entry = elapsed_secs;
         }
     }
 
@@ -269,7 +280,73 @@ impl SaveData {
         self.settings.music_volume = self.settings.music_volume.clamp(0.0, 1.0);
         self.settings.bloom_intensity = self.settings.bloom_intensity.clamp(0.0, 1.5);
         self.settings.shake_intensity = self.settings.shake_intensity.clamp(0.0, 1.4);
+        self.settings.backdrop_brightness = self.settings.backdrop_brightness.clamp(0.3, 1.5);
+        self.settings.grid_opacity = self.settings.grid_opacity.clamp(0.0, 1.0);
+        self.settings.window_width = self.settings.window_width.clamp(520, 3840);
+        self.settings.window_height = self.settings.window_height.clamp(560, 2160);
+        if !is_skin_unlocked(self.active_skin, &self.unlocked_achievements) {
+            self.active_skin = SnakeSkin::BiomeNative;
+        }
         self
+    }
+
+    /// Сжимает реплей (zlib + URL-safe Base64) в компактный код для обмена.
+    pub fn encode_replay_code(replay: &ReplayData) -> Option<String> {
+        let json = serde_json::to_vec(replay).ok()?;
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::best());
+        enc.write_all(&json).ok()?;
+        let compressed = enc.finish().ok()?;
+        Some(format!(
+            "{REPLAY_CODE_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(compressed)
+        ))
+    }
+
+    /// Декодирует компактный код реплея (`SNK4:...`) или сырой JSON.
+    pub fn decode_replay_code(raw: &str) -> Option<ReplayData> {
+        let trimmed = raw.trim();
+        if let Some(payload) = trimmed.strip_prefix(REPLAY_CODE_PREFIX) {
+            let bytes = URL_SAFE_NO_PAD.decode(payload.trim()).ok()?;
+            let mut dec = ZlibDecoder::new(bytes.as_slice());
+            let mut out = Vec::new();
+            dec.read_to_end(&mut out).ok()?;
+            let rep = serde_json::from_slice::<ReplayData>(&out).ok()?;
+            return (rep.schema_version == SAVE_SCHEMA_VERSION).then_some(rep);
+        }
+        let rep = serde_json::from_str::<ReplayData>(trimmed).ok()?;
+        (rep.schema_version == SAVE_SCHEMA_VERSION).then_some(rep)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn copy_replay_code_to_clipboard(replay: &ReplayData) -> bool {
+        let Some(code) = Self::encode_replay_code(replay) else {
+            return false;
+        };
+        let _ = Self::export_replay_json(replay);
+        arboard::Clipboard::new()
+            .and_then(|mut cb| cb.set_text(code))
+            .is_ok()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn paste_replay_code_from_clipboard() -> Option<ReplayData> {
+        if let Ok(mut cb) = arboard::Clipboard::new()
+            && let Ok(text) = cb.get_text()
+            && let Some(rep) = Self::decode_replay_code(&text)
+        {
+            return Some(rep);
+        }
+        Self::import_replay_json()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn copy_replay_code_to_clipboard(replay: &ReplayData) -> bool {
+        Self::export_replay_json(replay)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn paste_replay_code_from_clipboard() -> Option<ReplayData> {
+        Self::import_replay_json()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -279,10 +356,12 @@ impl SaveData {
         #[cfg(target_os = "windows")]
         {
             if let Some(appdata) = std::env::var_os("APPDATA") {
-                return PathBuf::from(appdata).join("neon_snake_v2");
+                return PathBuf::from(appdata).join("serpent_sanctuary");
             }
             if let Some(profile) = std::env::var_os("USERPROFILE") {
-                return PathBuf::from(profile).join(".config").join("neon_snake_v2");
+                return PathBuf::from(profile)
+                    .join(".config")
+                    .join("serpent_sanctuary");
             }
         }
 
@@ -292,7 +371,7 @@ impl SaveData {
                 return PathBuf::from(home)
                     .join("Library")
                     .join("Application Support")
-                    .join("neon_snake_v2");
+                    .join("serpent_sanctuary");
             }
         }
 
@@ -301,14 +380,16 @@ impl SaveData {
             if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
                 && !xdg.is_empty()
             {
-                return PathBuf::from(xdg).join("neon_snake_v2");
+                return PathBuf::from(xdg).join("serpent_sanctuary");
             }
             if let Some(home) = std::env::var_os("HOME") {
-                return PathBuf::from(home).join(".config").join("neon_snake_v2");
+                return PathBuf::from(home)
+                    .join(".config")
+                    .join("serpent_sanctuary");
             }
         }
 
-        std::env::temp_dir().join("neon_snake_v2")
+        std::env::temp_dir().join("serpent_sanctuary")
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -321,11 +402,8 @@ impl SaveData {
         Self::config_dir().join("replay_export.json")
     }
 
-    /// Атомарная запись через временный файл + rename с fsync, защищающая от порчи JSON.
     #[cfg(not(target_arch = "wasm32"))]
     fn atomic_write(path: &std::path::Path, content: &str) -> bool {
-        use std::io::Write;
-
         if let Some(parent) = path.parent()
             && std::fs::create_dir_all(parent).is_err()
         {
@@ -344,7 +422,6 @@ impl SaveData {
         if std::fs::rename(&tmp, path).is_ok() {
             return true;
         }
-        // На Windows rename поверх существующего файла может вернуть ошибку
         let _ = std::fs::remove_file(path);
         if std::fs::rename(&tmp, path).is_ok() {
             true
@@ -397,7 +474,7 @@ impl SaveData {
     #[cfg(target_arch = "wasm32")]
     pub fn load() -> Self {
         if let Some(storage) = Self::web_storage()
-            && let Ok(Some(raw)) = storage.get_item("neon_snake_save_v3")
+            && let Ok(Some(raw)) = storage.get_item("serpent_sanctuary_save_v4")
             && let Ok(data) = serde_json::from_str::<Self>(&raw)
         {
             return data.sanitize();
@@ -410,7 +487,7 @@ impl SaveData {
         if let Some(storage) = Self::web_storage()
             && let Ok(json) = serde_json::to_string(self)
         {
-            let _ = storage.set_item("neon_snake_save_v3", &json);
+            let _ = storage.set_item("serpent_sanctuary_save_v4", &json);
         }
     }
 
@@ -420,7 +497,7 @@ impl SaveData {
             && let Ok(json) = serde_json::to_string(replay)
         {
             return storage
-                .set_item("neon_snake_replay_export_v3", &json)
+                .set_item("serpent_sanctuary_replay_v4", &json)
                 .is_ok();
         }
         false
@@ -429,7 +506,7 @@ impl SaveData {
     #[cfg(target_arch = "wasm32")]
     pub fn import_replay_json() -> Option<ReplayData> {
         let storage = Self::web_storage()?;
-        let raw = storage.get_item("neon_snake_replay_export_v3").ok()??;
+        let raw = storage.get_item("serpent_sanctuary_replay_v4").ok()??;
         let rep = serde_json::from_str::<ReplayData>(&raw).ok()?;
         (rep.schema_version == SAVE_SCHEMA_VERSION).then_some(rep)
     }

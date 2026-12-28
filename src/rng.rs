@@ -5,7 +5,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 
 static SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Детерминированный кроссплатформенный PRNG для геймплея, генерации карт и реплеев.
+/// Детерминированный кроссплатформенный PRNG для геймплея, карт, испытаний и реплеев.
 #[derive(Clone, Debug)]
 pub struct DetRng {
     inner: fastrand::Rng,
@@ -50,10 +50,6 @@ impl DetRng {
             return range.start;
         }
         self.inner.i32(range)
-    }
-
-    pub fn f32(&mut self) -> f32 {
-        self.inner.f32()
     }
 
     pub fn f32_range(&mut self, min: f32, max: f32) -> f32 {

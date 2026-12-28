@@ -2,8 +2,8 @@ use std::collections::VecDeque;
 
 use crate::rng::DetRng;
 use crate::types::{
-    BoostTile, Color, Direction, GRID_HEIGHT, GRID_WIDTH, GameMode, MapMode, Point, TOTAL_CELLS,
-    WallMode, is_cardinal_adjacent, step_point,
+    BoostTile, Color, Direction, GRID_HEIGHT, GRID_WIDTH, GameMode, MACRO_HEIGHT, MACRO_WIDTH,
+    MapMode, Point, TOTAL_CELLS, TOTAL_MACRO_CELLS, WallMode, is_cardinal_adjacent, step_point,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -13,7 +13,7 @@ pub struct PortalPair {
     pub color: Color,
     /// Различимая буквенная метка пары (`'A'` / `'B'`) для быстрой читаемости.
     pub label: char,
-    /// Индекс формы ядра (`0` = кольцо/круг, `1` = ромб) для цветовой доступности.
+    /// Индекс геометрии вихря (`0` = круговой вихрь A, `1` = ромбовидный вихрь B).
     pub shape_id: u8,
 }
 
@@ -72,28 +72,10 @@ impl GameMap {
         rng: &mut DetRng,
     ) -> Self {
         let spawn_safe = build_spawn_safe_mask(game_mode);
-        let seed_point = player_spawn_head(game_mode, mode);
 
         let mut obstacles = [false; TOTAL_CELLS];
         if mode != MapMode::Open {
-            let mut generated = false;
-            for _ in 0..24 {
-                let mut grid = [false; TOTAL_CELLS];
-                place_symmetric_obstacles(&mut grid, &spawn_safe, rng);
-                prune_dead_ends(&mut grid, wall_mode);
-
-                if is_fully_connected(&grid, seed_point, wall_mode)
-                    && open_cell_count(&grid) >= TOTAL_CELLS - 64
-                {
-                    obstacles = grid;
-                    generated = true;
-                    break;
-                }
-            }
-
-            if !generated {
-                obstacles = fallback_arena();
-            }
+            obstacles = generate_macro_2x2_obstacles(&spawn_safe, rng);
         }
 
         let portals = if mode == MapMode::WarpArena {
@@ -119,12 +101,58 @@ impl GameMap {
             }
         }
 
-        // Односторонние буст-плитки генерируются в WarpArena и Roguelite
         if mode == MapMode::WarpArena || game_mode == GameMode::Roguelite {
-            map.place_boost_tiles(&spawn_safe, wall_mode, rng);
+            map.place_boost_tiles(&spawn_safe, wall_mode, rng, 2);
         }
 
         map
+    }
+
+    /// Проверяет, что все препятствия выровнены строго по макро-блокам `2×2`
+    /// и открытый макро-граф `10×10` связен (гарантия существования гамильтонова цикла).
+    pub fn is_macro_aligned_and_connected(&self) -> bool {
+        let mut macro_open = [false; TOTAL_MACRO_CELLS];
+        let mut open_macros = 0usize;
+        let mut first_open: Option<(i32, i32)> = None;
+
+        for my in 0..MACRO_HEIGHT {
+            for mx in 0..MACRO_WIDTH {
+                let c0 = self.obstacles[Point::new(mx * 2, my * 2).to_index()];
+                let c1 = self.obstacles[Point::new(mx * 2 + 1, my * 2).to_index()];
+                let c2 = self.obstacles[Point::new(mx * 2, my * 2 + 1).to_index()];
+                let c3 = self.obstacles[Point::new(mx * 2 + 1, my * 2 + 1).to_index()];
+                if !(c0 == c1 && c1 == c2 && c2 == c3) {
+                    return false;
+                }
+                if !c0 {
+                    macro_open[(my * MACRO_WIDTH + mx) as usize] = true;
+                    open_macros += 1;
+                    if first_open.is_none() {
+                        first_open = Some((mx, my));
+                    }
+                }
+            }
+        }
+
+        let Some(start) = first_open else {
+            return false;
+        };
+        is_macro_grid_connected(&macro_open, start, open_macros)
+    }
+
+    /// Возвращает `true`, если на карте применим гарантированный гамильтонов цикл
+    /// (`Open` или `2×2` макро-препятствия, даже при наличии буст-плит, но без порталов и лазеров).
+    pub fn supports_hamiltonian(&self) -> bool {
+        self.portals.is_empty() && self.lasers.is_empty() && self.is_macro_aligned_and_connected()
+    }
+
+    pub fn add_roguelite_boost_pads(
+        &mut self,
+        forbidden: &[bool; TOTAL_CELLS],
+        wall_mode: WallMode,
+        rng: &mut DetRng,
+    ) {
+        self.place_boost_tiles(forbidden, wall_mode, rng, 1);
     }
 
     fn place_boost_tiles(
@@ -132,6 +160,7 @@ impl GameMap {
         spawn_safe: &[bool; TOTAL_CELLS],
         wall_mode: WallMode,
         rng: &mut DetRng,
+        target_pairs: usize,
     ) {
         let mut candidates: Vec<(Point, Direction)> = Vec::new();
         for y in 2..(GRID_HEIGHT - 2) {
@@ -155,11 +184,8 @@ impl GameMap {
             }
         }
 
-        let target_pairs = 2usize;
-        for _ in 0..target_pairs {
-            if candidates.is_empty() {
-                break;
-            }
+        let mut placed = 0usize;
+        while placed < target_pairs && !candidates.is_empty() {
             let idx = rng.usize(0..candidates.len());
             let (a, dir_a) = candidates.swap_remove(idx);
             let b = mirror_180(a);
@@ -173,6 +199,7 @@ impl GameMap {
             }
             self.boost_tiles.push(BoostTile { pos: a, dir: dir_a });
             self.boost_tiles.push(BoostTile { pos: b, dir: dir_b });
+            placed += 1;
         }
     }
 
@@ -182,6 +209,7 @@ impl GameMap {
             && !spawn_safe[p.to_index()]
             && !self.is_portal(p)
             && !self.is_laser_cell(p)
+            && !self.is_boost_tile(p)
             && !self.is_near_portal(p)
     }
 
@@ -244,7 +272,6 @@ impl GameMap {
         (changed, turned_on, turned_off)
     }
 
-    /// Добавляет динамический лазерный барьер (используется при старте и в перках Roguelite).
     pub fn spawn_laser_barrier(
         &mut self,
         forbidden: &[bool; TOTAL_CELLS],
@@ -335,7 +362,6 @@ impl GameMap {
         true
     }
 
-    /// Добавляет симметричные препятствия во время Roguelite-забега, проверяя связность карты и выходы порталов.
     pub fn add_roguelite_obstacles(
         &mut self,
         forbidden: &[bool; TOTAL_CELLS],
@@ -351,7 +377,7 @@ impl GameMap {
             return false;
         }
 
-        for _ in 0..32 {
+        for _ in 0..36 {
             let x = rng.i32(min_x..max_x);
             let y = rng.i32(min_y..max_y);
             let a = Point::new(x, y);
@@ -389,8 +415,6 @@ impl GameMap {
         false
     }
 
-    /// Сужает арену на 1 кольцо по периметру (до 2 колец в Roguelite),
-    /// сохраняя связность графа и запечатывая изолированные карманы.
     pub fn shrink_arena_ring(
         &mut self,
         forbidden: &[bool; TOTAL_CELLS],
@@ -553,22 +577,18 @@ impl GameMap {
         }
     }
 
-    pub fn has_features(&self) -> bool {
-        !self.portals.is_empty()
-            || !self.lasers.is_empty()
-            || !self.boost_tiles.is_empty()
-            || self.obstacles.iter().any(|&o| o)
-    }
-
     pub fn open_cells_total(&self) -> usize {
         self.obstacles.iter().filter(|&&o| !o).count()
     }
 }
 
+/// Стартовая точка головы игрока, выровненная по макро-сетке `2×2` для гамильтонова цикла.
 pub fn player_spawn_head(game_mode: GameMode, map_mode: MapMode) -> Point {
     if !game_mode.has_second_snake() && map_mode == MapMode::Open {
-        Point::new(GRID_WIDTH / 2, GRID_HEIGHT / 2)
+        // Тело (9,10)..=(6,10): верхняя грань макро-клеток (3,5) и (4,5)
+        Point::new(9, 10)
     } else {
+        // Тело (5,5)..=(2,5): нижняя грань макро-клеток (1,2) и (2,2)
         Point::new(5, 5)
     }
 }
@@ -584,22 +604,23 @@ fn mirror_180(p: Point) -> Point {
 fn build_spawn_safe_mask(game_mode: GameMode) -> [bool; TOTAL_CELLS] {
     let mut safe = [false; TOTAL_CELLS];
 
-    for y in 4..=7 {
-        for x in 1..=10 {
+    // Безопасная зона вокруг стартового коридора P1 (макро-клетки 0..=3, 1..=3)
+    for y in 2..=7 {
+        for x in 0..=7 {
             safe[Point::new(x, y).to_index()] = true;
         }
     }
     if !game_mode.has_second_snake() {
-        for y in 8..=12 {
-            for x in 5..=14 {
+        for y in 8..=13 {
+            for x in 4..=13 {
                 safe[Point::new(x, y).to_index()] = true;
             }
         }
     }
 
     if game_mode.has_second_snake() {
-        for y in 12..=15 {
-            for x in 9..=18 {
+        for y in 12..=17 {
+            for x in 12..=19 {
                 safe[Point::new(x, y).to_index()] = true;
             }
         }
@@ -608,68 +629,149 @@ fn build_spawn_safe_mask(game_mode: GameMode) -> [bool; TOTAL_CELLS] {
     safe
 }
 
-fn place_symmetric_obstacles(
-    grid: &mut [bool; TOTAL_CELLS],
-    safe: &[bool; TOTAL_CELLS],
+/// Генерирует симметричные препятствия строго блоками `2×2` по макро-сетке `10×10`
+/// с гарантированной 4-связностью открытого макро-графа (существует 100% гамильтонов цикл).
+fn generate_macro_2x2_obstacles(
+    spawn_safe: &[bool; TOTAL_CELLS],
     rng: &mut DetRng,
-) {
+) -> [bool; TOTAL_CELLS] {
+    let mut macro_safe = [false; TOTAL_MACRO_CELLS];
+    for my in 0..MACRO_HEIGHT {
+        for mx in 0..MACRO_WIDTH {
+            let mut touches = false;
+            for dy in 0..2 {
+                for dx in 0..2 {
+                    if spawn_safe[Point::new(mx * 2 + dx, my * 2 + dy).to_index()] {
+                        touches = true;
+                    }
+                }
+            }
+            macro_safe[(my * MACRO_WIDTH + mx) as usize] = touches;
+        }
+    }
+
     let four_way = rng.bool();
-    let shapes = if four_way {
-        rng.i32(3..5)
+    let target_blocks = if four_way {
+        rng.usize(2..4)
     } else {
-        rng.i32(5..8)
+        rng.usize(4..7)
     };
 
-    for _ in 0..shapes {
-        let bx = rng.i32(2..(GRID_WIDTH / 2));
-        let by = rng.i32(2..(GRID_HEIGHT - 3));
-        let kind = rng.i32(0..4);
+    let mut macro_open = [true; TOTAL_MACRO_CELLS];
+    let mut open_count = TOTAL_MACRO_CELLS;
+    let mut placed_groups = 0usize;
 
-        let pattern: &[(i32, i32)] = match kind {
-            0 => &[(0, 0), (1, 0), (2, 0)],
-            1 => &[(0, 0), (0, 1), (0, 2)],
-            2 => &[(0, 0), (1, 0), (0, 1)],
-            _ => &[(0, 0), (1, 0), (0, 1), (1, 1)],
+    for _ in 0..64 {
+        if placed_groups >= target_blocks || open_count <= TOTAL_MACRO_CELLS - 18 {
+            break;
+        }
+        let mx = rng.i32(1..(MACRO_WIDTH / 2));
+        let my = rng.i32(1..(MACRO_HEIGHT - 1));
+
+        let sym: Vec<(i32, i32)> = if four_way {
+            vec![
+                (mx, my),
+                (MACRO_WIDTH - 1 - mx, my),
+                (mx, MACRO_HEIGHT - 1 - my),
+                (MACRO_WIDTH - 1 - mx, MACRO_HEIGHT - 1 - my),
+            ]
+        } else {
+            vec![(mx, my), (MACRO_WIDTH - 1 - mx, MACRO_HEIGHT - 1 - my)]
         };
 
-        let mut cells = Vec::with_capacity(16);
+        let mut unique = Vec::with_capacity(4);
         let mut valid = true;
-
-        for &(dx, dy) in pattern {
-            let p = Point::new(bx + dx, by + dy);
-            let sym_points: Vec<Point> = if four_way {
-                vec![
-                    p,
-                    Point::new(GRID_WIDTH - 1 - p.x, p.y),
-                    Point::new(p.x, GRID_HEIGHT - 1 - p.y),
-                    mirror_180(p),
-                ]
-            } else {
-                vec![p, mirror_180(p)]
-            };
-
-            for sp in sym_points {
-                if sp.x < 1 || sp.x >= GRID_WIDTH - 1 || sp.y < 1 || sp.y >= GRID_HEIGHT - 1 {
+        for cell in sym {
+            if !unique.contains(&cell) {
+                let idx = (cell.1 * MACRO_WIDTH + cell.0) as usize;
+                if macro_safe[idx] || !macro_open[idx] {
                     valid = false;
                     break;
                 }
-                if safe[sp.to_index()] {
-                    valid = false;
-                    break;
-                }
-                cells.push(sp);
-            }
-            if !valid {
-                break;
+                unique.push(cell);
             }
         }
+        if !valid || unique.is_empty() {
+            continue;
+        }
 
-        if valid {
-            for c in cells {
-                grid[c.to_index()] = true;
+        let mut cand = macro_open;
+        for &(cx, cy) in &unique {
+            cand[(cy * MACRO_WIDTH + cx) as usize] = false;
+        }
+        let new_open = open_count - unique.len();
+
+        // Проверяем 4-связность открытого макро-графа и отсутствие изолированных карманов
+        if is_macro_grid_connected(&cand, (1, 2), new_open) {
+            macro_open = cand;
+            open_count = new_open;
+            placed_groups += 1;
+        }
+    }
+
+    if placed_groups == 0 {
+        return fallback_macro_arena();
+    }
+
+    expand_macro_to_obstacles(&macro_open)
+}
+
+fn expand_macro_to_obstacles(macro_open: &[bool; TOTAL_MACRO_CELLS]) -> [bool; TOTAL_CELLS] {
+    let mut grid = [false; TOTAL_CELLS];
+    for my in 0..MACRO_HEIGHT {
+        for mx in 0..MACRO_WIDTH {
+            if !macro_open[(my * MACRO_WIDTH + mx) as usize] {
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        grid[Point::new(mx * 2 + dx, my * 2 + dy).to_index()] = true;
+                    }
+                }
             }
         }
     }
+    grid
+}
+
+fn fallback_macro_arena() -> [bool; TOTAL_CELLS] {
+    let mut macro_open = [true; TOTAL_MACRO_CELLS];
+    for &(mx, my) in &[(1, 1), (8, 1), (1, 8), (8, 8), (4, 4), (5, 5)] {
+        macro_open[(my * MACRO_WIDTH + mx) as usize] = false;
+    }
+    expand_macro_to_obstacles(&macro_open)
+}
+
+fn is_macro_grid_connected(
+    macro_open: &[bool; TOTAL_MACRO_CELLS],
+    start: (i32, i32),
+    expected_open: usize,
+) -> bool {
+    let s_idx = (start.1 * MACRO_WIDTH + start.0) as usize;
+    if !macro_open[s_idx] {
+        return false;
+    }
+    let mut visited = [false; TOTAL_MACRO_CELLS];
+    let mut queue = VecDeque::with_capacity(TOTAL_MACRO_CELLS);
+    visited[s_idx] = true;
+    queue.push_back(start);
+    let mut count = 0usize;
+
+    while let Some((cx, cy)) = queue.pop_front() {
+        count += 1;
+        for dir in Direction::ALL {
+            let (dx, dy) = dir.delta();
+            let nx = cx + dx;
+            let ny = cy + dy;
+            if (0..MACRO_WIDTH).contains(&nx) && (0..MACRO_HEIGHT).contains(&ny) {
+                let ni = (ny * MACRO_WIDTH + nx) as usize;
+                if macro_open[ni] && !visited[ni] {
+                    visited[ni] = true;
+                    queue.push_back((nx, ny));
+                }
+            }
+        }
+    }
+
+    count == expected_open
 }
 
 fn creates_dead_end(grid: &[bool; TOTAL_CELLS], around: Point, wall_mode: WallMode) -> bool {
@@ -690,46 +792,6 @@ fn creates_dead_end(grid: &[bool; TOTAL_CELLS], around: Point, wall_mode: WallMo
         }
     }
     false
-}
-
-fn prune_dead_ends(grid: &mut [bool; TOTAL_CELLS], wall_mode: WallMode) {
-    for _ in 0..48 {
-        let mut changed = false;
-
-        for y in 0..GRID_HEIGHT {
-            for x in 0..GRID_WIDTH {
-                let p = Point::new(x, y);
-                if grid[p.to_index()] {
-                    continue;
-                }
-
-                let mut open_neighbors = 0;
-                let mut adj_wall = None;
-
-                for dir in Direction::ALL {
-                    if let Some(n) = step_point(p, dir, wall_mode) {
-                        if grid[n.to_index()] {
-                            adj_wall = Some(n);
-                        } else {
-                            open_neighbors += 1;
-                        }
-                    }
-                }
-
-                if open_neighbors < 2
-                    && let Some(wall) = adj_wall
-                {
-                    grid[wall.to_index()] = false;
-                    grid[mirror_180(wall).to_index()] = false;
-                    changed = true;
-                }
-            }
-        }
-
-        if !changed {
-            break;
-        }
-    }
 }
 
 fn open_cell_count(grid: &[bool; TOTAL_CELLS]) -> usize {
@@ -790,39 +852,14 @@ fn is_fully_connected(grid: &[bool; TOTAL_CELLS], start: Point, wall_mode: WallM
     count == total_open
 }
 
-fn fallback_arena() -> [bool; TOTAL_CELLS] {
-    let mut grid = [false; TOTAL_CELLS];
-    for &(x, y) in &[
-        (3, 3),
-        (4, 3),
-        (3, 4),
-        (16, 3),
-        (15, 3),
-        (16, 4),
-        (3, 16),
-        (4, 16),
-        (3, 15),
-        (16, 16),
-        (15, 16),
-        (16, 15),
-        (9, 9),
-        (10, 9),
-        (9, 10),
-        (10, 10),
-    ] {
-        grid[Point::new(x, y).to_index()] = true;
-    }
-    grid
-}
-
 fn place_portal_pairs(
     obstacles: &[bool; TOTAL_CELLS],
     safe: &[bool; TOTAL_CELLS],
     rng: &mut DetRng,
 ) -> Vec<PortalPair> {
     let specs = [
-        (Color::from_rgba(34, 211, 238, 255), 'A', 0u8),
-        (Color::from_rgba(232, 121, 249, 255), 'B', 1u8),
+        (Color::from_rgba(72, 214, 224, 255), 'A', 0u8),
+        (Color::from_rgba(232, 162, 92, 255), 'B', 1u8),
     ];
 
     let mut pairs: Vec<PortalPair> = Vec::with_capacity(2);

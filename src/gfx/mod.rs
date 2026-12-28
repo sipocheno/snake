@@ -9,13 +9,21 @@ use glam::Vec2;
 use web_time::Instant;
 use winit::window::Window;
 
+use crate::biomes::BiomePalette;
 use crate::gfx::lighting::{Light2D, LightingPass, MAX_LIGHTS};
-use crate::gfx::postfx::{HDR_FORMAT, PostFxPipeline};
+use crate::gfx::postfx::{MAX_REFRACTS, PostFxPipeline};
 use crate::map::GameMap;
-use crate::theme::ThemePalette;
-use crate::types::{BoardLayout, Color, PostFxMode, ThemeId, UiRect};
+use crate::types::{BiomeId, BoardLayout, Color, PostFxMode, UiRect};
 
 const RESIZE_DEBOUNCE_MS: u64 = 150;
+
+const SHADER_SOURCE: &str = concat!(
+    include_str!("shaders_common.wgsl"),
+    "\n",
+    include_str!("shaders_shapes.wgsl"),
+    "\n",
+    include_str!("shaders_post.wgsl"),
+);
 
 pub const SHAPE_CIRCLE: u32 = 0;
 pub const SHAPE_CAPSULE: u32 = 1;
@@ -26,7 +34,6 @@ pub const SHAPE_ARC: u32 = 5;
 pub const SHAPE_STAR: u32 = 6;
 pub const SHAPE_SHOCKWAVE: u32 = 7;
 
-/// Переводит sRGB-цвет с опциональным HDR-множителем (`> 1.0`) в линейное пространство.
 #[inline]
 pub fn color_to_linear(c: Color) -> [f32; 4] {
     [
@@ -67,7 +74,6 @@ impl ShapeInstance {
     }
 }
 
-/// CPU-аккумулятор инстансов для аналитического GPU SDF-рендерера.
 pub struct ShapeBatch {
     instances: Vec<ShapeInstance>,
 }
@@ -141,6 +147,18 @@ impl ShapeBatch {
         });
     }
 
+    pub fn shadow_circle(&mut self, center: Vec2, radius: f32, softness: f32, color: Color) {
+        let c = color_to_linear(color);
+        self.instances.push(ShapeInstance {
+            p0: [center.x, center.y],
+            p1: [radius.max(0.5), 0.0],
+            params: [softness.max(1.5), 0.0, 0.0, 0.0],
+            color: c,
+            color2: c,
+            kind_pad: [SHAPE_CIRCLE, 1, 0, 0],
+        });
+    }
+
     pub fn capsule(&mut self, p0: Vec2, p1: Vec2, r0: f32, r1: f32, color: Color, gloss: f32) {
         self.capsule_grad(p0, p1, r0, r1, color, color, gloss);
     }
@@ -163,6 +181,50 @@ impl ShapeBatch {
             color: color_to_linear(c0),
             color2: color_to_linear(c1),
             kind_pad: [SHAPE_CAPSULE, 0, 0, 0],
+        });
+    }
+
+    /// 2.5D процедурный сегмент тела змейки (цилиндрические нормали + материал биома/скина + Digestive Pulse).
+    #[allow(clippy::too_many_arguments)]
+    pub fn serpent_capsule(
+        &mut self,
+        p0: Vec2,
+        p1: Vec2,
+        r0: f32,
+        r1: f32,
+        c0: Color,
+        c1: Color,
+        pulse_val: f32,
+        t_body: f32,
+        skin_mat: u32,
+    ) {
+        self.instances.push(ShapeInstance {
+            p0: [p0.x, p0.y],
+            p1: [p1.x, p1.y],
+            params: [r0.max(0.5), r1.max(0.5), pulse_val, t_body],
+            color: color_to_linear(c0),
+            color2: color_to_linear(c1),
+            kind_pad: [SHAPE_CAPSULE, 2, skin_mat, 0],
+        });
+    }
+
+    pub fn shadow_capsule(
+        &mut self,
+        p0: Vec2,
+        p1: Vec2,
+        r0: f32,
+        r1: f32,
+        blur_pad: f32,
+        color: Color,
+    ) {
+        let c = color_to_linear(color);
+        self.instances.push(ShapeInstance {
+            p0: [p0.x, p0.y],
+            p1: [p1.x, p1.y],
+            params: [r0.max(0.5), r1.max(0.5), 0.0, blur_pad.max(3.0)],
+            color: c,
+            color2: c,
+            kind_pad: [SHAPE_CAPSULE, 1, 0, 0],
         });
     }
 
@@ -207,6 +269,31 @@ impl ShapeBatch {
             color: c,
             color2: c,
             kind_pad: [SHAPE_ROUND_RECT, 0, 0, 0],
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn shadow_round_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        blur: f32,
+        color: Color,
+    ) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let c = color_to_linear(color);
+        self.instances.push(ShapeInstance {
+            p0: [x + w * 0.5, y + h * 0.5],
+            p1: [w * 0.5, h * 0.5],
+            params: [radius.max(0.0), blur.max(4.0), 0.0, 0.0],
+            color: c,
+            color2: c,
+            kind_pad: [SHAPE_ROUND_RECT, 1, 0, 0],
         });
     }
 
@@ -407,11 +494,13 @@ impl ShapeBatch {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct BackdropUniform {
     rect: [f32; 4],
-    screen_time_theme: [f32; 4],
+    screen_time_biome: [f32; 4],
     fx: [f32; 4],
+    flags: [f32; 4],
     bg_col: [f32; 4],
     accent1: [f32; 4],
     accent2: [f32; 4],
+    warm_col: [f32; 4],
 }
 
 #[repr(C)]
@@ -419,6 +508,7 @@ struct BackdropUniform {
 struct ShapeUniform {
     screen_time_beat: [f32; 4],
     fx: [f32; 4],
+    board_rect: [f32; 4],
 }
 
 #[repr(C)]
@@ -428,7 +518,6 @@ struct BlitUniform {
     screen_mode: [f32; 4],
 }
 
-/// Grow-only GPU-буфер инстансов без пересоздания каждый кадр.
 struct GrowableInstanceBuffer {
     buf: wgpu::Buffer,
     capacity: usize,
@@ -478,19 +567,21 @@ pub struct DebugBlitRequest {
 
 pub struct FrameParams<'a> {
     pub layout: &'a BoardLayout,
-    pub theme_id: ThemeId,
-    pub pal: &'a ThemePalette,
+    pub biome: BiomeId,
+    pub pal: &'a BiomePalette,
     pub lights: &'a [Light2D; MAX_LIGHTS],
     pub lighting_enabled: bool,
     pub postfx_mode: PostFxMode,
     pub bloom_intensity: f32,
+    pub backdrop_brightness: f32,
+    pub reduced_motion: bool,
     pub time: f32,
     pub beat: f32,
     pub combo_heat: f32,
     pub slowmo: f32,
     pub shake: f32,
-    pub dpi_scale: f32,
-    /// Индекс разделения в `hdr_shapes`: `0..world_split` рисуется до маски рамки, `world_split..` поверх.
+    pub refracts: [[f32; 4]; MAX_REFRACTS],
+    pub refract_count: u32,
     pub world_split: usize,
     pub debug_blit: Option<DebugBlitRequest>,
 }
@@ -501,6 +592,7 @@ pub struct Renderer {
     queue: wgpu::Queue,
     surface_config: wgpu::SurfaceConfiguration,
     surface_format: wgpu::TextureFormat,
+    hdr_format: wgpu::TextureFormat,
     sampler: wgpu::Sampler,
 
     backdrop_pipe: wgpu::RenderPipeline,
@@ -518,7 +610,7 @@ pub struct Renderer {
     blit_bgl: wgpu::BindGroupLayout,
     blit_ubufs: [wgpu::Buffer; 5],
     blit_sdf_bg: wgpu::BindGroup,
-    blit_mip_bgs: [wgpu::BindGroup; 4],
+    blit_mip_bgs: Option<[wgpu::BindGroup; 4]>,
     blit_synced_pyramid: u64,
 
     lighting: LightingPass,
@@ -548,6 +640,20 @@ impl Renderer {
             .await
             .map_err(|e| format!("request_adapter: {e}"))?;
 
+        let use_rg11b10 = adapter
+            .features()
+            .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE);
+        let hdr_format = if use_rg11b10 {
+            wgpu::TextureFormat::Rg11b10Ufloat
+        } else {
+            wgpu::TextureFormat::Rgba16Float
+        };
+        let required_features = if use_rg11b10 {
+            wgpu::Features::RG11B10UFLOAT_RENDERABLE
+        } else {
+            wgpu::Features::empty()
+        };
+
         #[cfg(target_arch = "wasm32")]
         let required_limits =
             wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
@@ -556,8 +662,8 @@ impl Renderer {
 
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
-                label: Some("neon_snake_device"),
-                required_features: wgpu::Features::empty(),
+                label: Some("serpent_sanctuary_device"),
+                required_features,
                 required_limits,
                 ..Default::default()
             })
@@ -588,29 +694,22 @@ impl Renderer {
                 .unwrap_or(wgpu::CompositeAlphaMode::Auto)
         };
 
-        let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-            wgpu::PresentMode::Mailbox
-        } else {
-            wgpu::PresentMode::AutoVsync
-        };
-
         let surface_config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             color_space: wgpu::SurfaceColorSpace::Auto,
             width,
             height,
-            present_mode,
+            present_mode: wgpu::PresentMode::AutoVsync,
             alpha_mode,
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
-
         surface.configure(&device, &surface_config);
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("neon_snake_wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders.wgsl").into()),
+            label: Some("serpent_sanctuary_wgsl"),
+            source: wgpu::ShaderSource::Wgsl(SHADER_SOURCE.into()),
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -624,7 +723,6 @@ impl Renderer {
             ..Default::default()
         });
 
-        // 1. Backdrop pipeline + 5 предвыделенных uniform-буферов (фон + 4 полосы маски рамки)
         let backdrop_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("backdrop_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -660,7 +758,7 @@ impl Renderer {
                 entry_point: Some("fs_backdrop"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
+                    format: hdr_format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -687,7 +785,6 @@ impl Renderer {
             })
         });
 
-        // 2. GPU Instanced Analytic SDF pipeline (HDR + Surface вариант для Debug-оверлея)
         let shape_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shape_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -707,7 +804,7 @@ impl Renderer {
             ..Default::default()
         });
         let shape_pipe_hdr =
-            make_shape_pipeline(&device, &shader, &shape_pl, HDR_FORMAT, "shape_hdr");
+            make_shape_pipeline(&device, &shader, &shape_pl, hdr_format, "shape_hdr");
         let shape_pipe_surface =
             make_shape_pipeline(&device, &shader, &shape_pl, surface_format, "shape_surf");
 
@@ -726,19 +823,25 @@ impl Renderer {
             }],
         });
 
-        // 3. 2D SDF Lighting & Dual Kawase HDR Bloom
         let lighting = LightingPass::new(
             &device,
             &queue,
             &shader,
             &sampler,
-            HDR_FORMAT,
+            hdr_format,
             map,
             map_version,
         );
-        let postfx = PostFxPipeline::new(&device, &shader, &sampler, surface_format, width, height);
+        let postfx = PostFxPipeline::new(
+            &device,
+            &shader,
+            &sampler,
+            hdr_format,
+            surface_format,
+            width,
+            height,
+        );
 
-        // 4. Debug Blit pipeline (SDF 80×80 и миниатюры Bloom Mips поверх композита)
         let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("blit_bgl"),
             entries: &[
@@ -817,18 +920,6 @@ impl Renderer {
             &blit_ubufs[0],
             "blit_sdf_bg",
         );
-        let mip_views = postfx.debug_mip_views();
-        let blit_mip_bgs: [wgpu::BindGroup; 4] = std::array::from_fn(|i| {
-            make_blit_bg(
-                &device,
-                &blit_bgl,
-                &sampler,
-                mip_views[i].0,
-                &blit_ubufs[i + 1],
-                &format!("blit_mip_bg_{i}"),
-            )
-        });
-        let blit_synced_pyramid = postfx.pyramid_version;
 
         let hdr_inst_buf = GrowableInstanceBuffer::new(&device, "hdr_shapes_vbo", 4096);
         let debug_inst_buf = GrowableInstanceBuffer::new(&device, "debug_shapes_vbo", 1024);
@@ -839,6 +930,7 @@ impl Renderer {
             queue,
             surface_config,
             surface_format,
+            hdr_format,
             sampler,
             backdrop_pipe,
             backdrop_ubufs,
@@ -853,15 +945,22 @@ impl Renderer {
             blit_bgl,
             blit_ubufs,
             blit_sdf_bg,
-            blit_mip_bgs,
-            blit_synced_pyramid,
+            blit_mip_bgs: None,
+            blit_synced_pyramid: 0,
             lighting,
             postfx,
             pending_resize: None,
         })
     }
 
-    /// Немедленно переконфигурирует swapchain и ставит debounced (~150 ms) пересоздание HDR/Bloom-пирамиды.
+    pub fn hdr_format_name(&self) -> &'static str {
+        if self.hdr_format == wgpu::TextureFormat::Rg11b10Ufloat {
+            "RG11B10F"
+        } else {
+            "RGBA16F"
+        }
+    }
+
     pub fn on_resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 {
             return;
@@ -885,14 +984,34 @@ impl Renderer {
         self.postfx.last_bloom_active
     }
 
-    pub fn debug_mip_sizes(&self) -> [(u32, u32); 4] {
-        let views = self.postfx.debug_mip_views();
-        [
-            (views[0].1, views[0].2),
-            (views[1].1, views[1].2),
-            (views[2].1, views[2].2),
-            (views[3].1, views[3].2),
-        ]
+    pub fn debug_mip_sizes(&self) -> Option<[(u32, u32); 4]> {
+        self.postfx.debug_mip_views().map(|v| {
+            [
+                (v[0].1, v[0].2),
+                (v[1].1, v[1].2),
+                (v[2].1, v[2].2),
+                (v[3].1, v[3].2),
+            ]
+        })
+    }
+
+    fn sync_debug_mip_bgs(&mut self) {
+        if self.blit_synced_pyramid == self.postfx.pyramid_version {
+            return;
+        }
+        self.blit_synced_pyramid = self.postfx.pyramid_version;
+        self.blit_mip_bgs = self.postfx.debug_mip_views().map(|mip_views| {
+            std::array::from_fn(|i| {
+                make_blit_bg(
+                    &self.device,
+                    &self.blit_bgl,
+                    &self.sampler,
+                    mip_views[i].0,
+                    &self.blit_ubufs[i + 1],
+                    &format!("blit_mip_bg_{i}"),
+                )
+            })
+        });
     }
 
     pub fn render_frame(
@@ -905,27 +1024,23 @@ impl Renderer {
             return;
         }
 
-        // Применяем отложенный resize HDR-таргетов и Bloom-пирамиды после паузы 150 мс
+        // Отложенный debounced resize с освобождением старых текстур до аллокации новых
         if let Some(((w, h), deadline)) = self.pending_resize
             && Instant::now() >= deadline
         {
             self.pending_resize = None;
+            self.blit_mip_bgs = None;
             self.postfx.resize(&self.device, &self.sampler, w, h);
-            if self.blit_synced_pyramid != self.postfx.pyramid_version {
-                let mip_views = self.postfx.debug_mip_views();
-                self.blit_mip_bgs = std::array::from_fn(|i| {
-                    make_blit_bg(
-                        &self.device,
-                        &self.blit_bgl,
-                        &self.sampler,
-                        mip_views[i].0,
-                        &self.blit_ubufs[i + 1],
-                        &format!("blit_mip_bg_{i}"),
-                    )
-                });
-                self.blit_synced_pyramid = self.postfx.pyramid_version;
-            }
         }
+
+        // Ленивое включение/выключение Bloom-пирамиды
+        let want_bloom = params.postfx_mode != PostFxMode::Off && params.bloom_intensity > 0.001;
+        if !want_bloom && self.blit_mip_bgs.is_some() {
+            self.blit_mip_bgs = None;
+        }
+        self.postfx
+            .ensure_bloom_state(&self.device, &self.sampler, want_bloom);
+        self.sync_debug_mip_bgs();
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -940,11 +1055,14 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
 
+        let Some(scene_view) = self.postfx.scene_view() else {
+            return;
+        };
+
         let layout = params.layout;
         let sw = layout.screen_w;
         let sh = layout.screen_h;
 
-        // Обновление 5 uniform-буферов фона (0 = весь экран, 1..4 = маска вокруг игрового поля)
         let m = 48.0;
         let backdrop_rects = [
             [0.0, 0.0, sw, sh],
@@ -972,33 +1090,56 @@ impl Renderer {
         let bg_lin = color_to_linear(params.pal.bg);
         let acc1_lin = color_to_linear(params.pal.frame_portal_a);
         let acc2_lin = color_to_linear(params.pal.combo_accent);
+        let warm_lin = color_to_linear(params.pal.lantern_warm);
+        let reduced_f = if params.reduced_motion { 1.0 } else { 0.0 };
+
         for (i, &rect) in backdrop_rects.iter().enumerate() {
             let bu = BackdropUniform {
                 rect,
-                screen_time_theme: [sw, sh, params.time, params.theme_id.index() as f32],
-                fx: [params.combo_heat, params.beat, params.slowmo, 0.0],
+                screen_time_biome: [sw, sh, params.time, params.biome.index() as f32],
+                fx: [
+                    params.combo_heat,
+                    params.beat,
+                    params.slowmo,
+                    params.backdrop_brightness,
+                ],
+                flags: [reduced_f, 0.0, 0.0, 0.0],
                 bg_col: bg_lin,
                 accent1: acc1_lin,
                 accent2: acc2_lin,
+                warm_col: warm_lin,
             };
             self.queue
                 .write_buffer(&self.backdrop_ubufs[i], 0, bytemuck::bytes_of(&bu));
         }
 
-        // Обновление 2D SDF-освещения и единого буфера инстансов SDF-форм
         self.lighting.update_uniform(
             &self.queue,
             layout,
+            params.biome,
             params.pal,
             params.lights,
             params.lighting_enabled,
+            params.combo_heat,
+            params.reduced_motion,
             params.beat,
             params.time,
         );
 
         let shape_u = ShapeUniform {
             screen_time_beat: [sw, sh, params.time, params.beat],
-            fx: [params.slowmo, params.combo_heat, params.dpi_scale, 0.0],
+            fx: [
+                params.slowmo,
+                params.combo_heat,
+                params.biome.index() as f32,
+                reduced_f,
+            ],
+            board_rect: [
+                layout.origin_x,
+                layout.origin_y,
+                layout.board_w,
+                layout.board_h,
+            ],
         };
         self.queue
             .write_buffer(&self.shape_ubuf, 0, bytemuck::bytes_of(&shape_u));
@@ -1051,15 +1192,14 @@ impl Renderer {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("neon_snake_frame"),
+                label: Some("serpent_sanctuary_frame"),
             });
 
-        // Главный HDR-проход сцены (Rgba16Float, sample_count = 1)
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hdr_scene_pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: self.postfx.scene_view(),
+                    view: scene_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1075,15 +1215,12 @@ impl Renderer {
                 ..Default::default()
             });
 
-            // 1. Полноэкранный процедурный фон
             rpass.set_pipeline(&self.backdrop_pipe);
             rpass.set_bind_group(0, &self.backdrop_bgs[0], &[]);
             rpass.draw(0..6, 0..1);
 
-            // 2. 2D SDF-освещённый пол с мягкими тенями и AO
             self.lighting.draw(&mut rpass);
 
-            // 3. Объекты игрового мира (до маски границ арены)
             let total_hdr = hdr_shapes.len() as u32;
             let split = (params.world_split as u32).min(total_hdr);
             if split > 0 {
@@ -1093,7 +1230,6 @@ impl Renderer {
                 rpass.draw(0..6, 0..split);
             }
 
-            // 4. Бесшовная маска 4 полос вокруг арены под процедурный фон
             rpass.set_pipeline(&self.backdrop_pipe);
             for i in 1..5 {
                 if backdrop_rects[i][2] > 0.0 && backdrop_rects[i][3] > 0.0 {
@@ -1102,7 +1238,6 @@ impl Renderer {
                 }
             }
 
-            // 5. Рамка арены, всплывающий текст, HUD и стеклянные оверлеи UI (в HDR)
             if total_hdr > split {
                 rpass.set_pipeline(&self.shape_pipe_hdr);
                 rpass.set_bind_group(0, &self.shape_bg, &[]);
@@ -1111,7 +1246,12 @@ impl Renderer {
             }
         }
 
-        // 6. 5-уровневый Dual Kawase HDR Bloom + финальный AgX/CRT/CA Composite на Swapchain
+        let heat_haze = if params.biome == BiomeId::ObsidianForge {
+            0.45 + params.combo_heat * 0.55
+        } else {
+            0.0
+        };
+
         self.postfx.execute_and_composite(
             &self.queue,
             &mut encoder,
@@ -1123,9 +1263,12 @@ impl Renderer {
             params.shake,
             params.slowmo,
             params.bloom_intensity,
+            heat_haze,
+            params.reduced_motion,
+            &params.refracts,
+            params.refract_count,
         );
 
-        // 7. Отладочный F2-оверлей рисуется поверх композита без CRT/Bloom-искажений
         if !debug_shapes.is_empty() || params.debug_blit.is_some() {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("debug_overlay_pass"),
@@ -1152,8 +1295,10 @@ impl Renderer {
                 rpass.set_pipeline(&self.blit_pipe);
                 rpass.set_bind_group(0, &self.blit_sdf_bg, &[]);
                 rpass.draw(0..6, 0..1);
-                if dbg.draw_mips {
-                    for bg in &self.blit_mip_bgs {
+                if dbg.draw_mips
+                    && let Some(mip_bgs) = &self.blit_mip_bgs
+                {
+                    for bg in mip_bgs {
                         rpass.set_bind_group(0, bg, &[]);
                         rpass.draw(0..6, 0..1);
                     }

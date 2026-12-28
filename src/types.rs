@@ -1,4 +1,4 @@
-use glam::{Vec2, Vec3, Vec4, vec2, vec3, vec4};
+use glam::{vec2, Vec2};
 use serde::{Deserialize, Serialize};
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -6,7 +6,10 @@ use crate::rng::DetRng;
 
 pub const GRID_WIDTH: i32 = 20;
 pub const GRID_HEIGHT: i32 = 20;
+pub const MACRO_WIDTH: i32 = GRID_WIDTH / 2;
+pub const MACRO_HEIGHT: i32 = GRID_HEIGHT / 2;
 pub const TOTAL_CELLS: usize = (GRID_WIDTH * GRID_HEIGHT) as usize;
+pub const TOTAL_MACRO_CELLS: usize = (MACRO_WIDTH * MACRO_HEIGHT) as usize;
 
 pub const HUD_HEIGHT: f32 = 88.0;
 pub const FOOTER_HEIGHT: f32 = 34.0;
@@ -29,25 +32,25 @@ pub const MAGNET_RANGE: i32 = 5;
 
 pub const ROGUELITE_WAVE_APPLES: u32 = 6;
 
-pub const NEAR_MISS_SCORE: u32 = 5;
+pub const NEAR_MISS_SCORE: u32 = 6;
 pub const NEAR_MISS_COMBO_BONUS: f32 = 0.85;
-pub const NEAR_MISS_COOLDOWN: f32 = 0.45;
+pub const NEAR_MISS_COOLDOWN: f32 = 0.42;
 
 pub const BOOST_PAD_DURATION: f32 = 1.15;
 pub const BOOST_PAD_MULT: f32 = 1.48;
 pub const BOOST_PAD_SCORE: u32 = 10;
 
-/// Обратный отсчёт перед движением после старта, паузы и выбора перка.
 pub const COUNTDOWN_DURATION: f32 = 0.80;
+pub const DEATH_SEQ_DURATION: f32 = 0.62;
 
-/// Микропаузы симуляции (Hit-stop) для тактильной отдачи.
 pub const HITSTOP_BONUS: f32 = 0.036;
-pub const HITSTOP_SYNERGY: f32 = 0.046;
-pub const HITSTOP_CRASH: f32 = 0.055;
+pub const HITSTOP_SYNERGY: f32 = 0.048;
+pub const HITSTOP_SEVER: f32 = 0.042;
+pub const HITSTOP_CRASH: f32 = 0.065;
 
-pub const SAVE_SCHEMA_VERSION: u32 = 3;
+pub const SAVE_SCHEMA_VERSION: u32 = 4;
 
-/// Линейно-совместимый RGBA-цвет с поддержкой HDR-эмиссии (компоненты могут быть > 1.0).
+/// Линейно-совместимый RGBA-цвет с поддержкой HDR-эмиссии (компоненты > 1.0).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Color {
     pub r: f32,
@@ -73,7 +76,6 @@ impl Color {
         }
     }
 
-    /// Умножает RGB-каналы для честного HDR-свечения (> 1.0 уходит в чистый HDR Bloom).
     pub const fn hdr(self, emission: f32) -> Self {
         Self {
             r: self.r * emission,
@@ -88,18 +90,6 @@ impl Color {
             a: alpha.clamp(0.0, 1.0),
             ..self
         }
-    }
-
-    pub const fn to_array(self) -> [f32; 4] {
-        [self.r, self.g, self.b, self.a]
-    }
-
-    pub const fn to_vec3(self) -> Vec3 {
-        vec3(self.r, self.g, self.b)
-    }
-
-    pub const fn to_vec4(self) -> Vec4 {
-        vec4(self.r, self.g, self.b, self.a)
     }
 }
 
@@ -140,17 +130,123 @@ impl Lang {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum BiomeId {
+    #[default]
+    JadeSanctuary,
+    KintsugiInk,
+    ObsidianForge,
+    AbyssalBiolume,
+    AstralClockwork,
+}
+
+impl BiomeId {
+    pub const ALL: [Self; 5] = [
+        Self::JadeSanctuary,
+        Self::KintsugiInk,
+        Self::ObsidianForge,
+        Self::AbyssalBiolume,
+        Self::AstralClockwork,
+    ];
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::JadeSanctuary => Self::KintsugiInk,
+            Self::KintsugiInk => Self::ObsidianForge,
+            Self::ObsidianForge => Self::AbyssalBiolume,
+            Self::AbyssalBiolume => Self::AstralClockwork,
+            Self::AstralClockwork => Self::JadeSanctuary,
+        }
+    }
+
+    pub const fn index(self) -> u32 {
+        match self {
+            Self::JadeSanctuary => 0,
+            Self::KintsugiInk => 1,
+            Self::ObsidianForge => 2,
+            Self::AbyssalBiolume => 3,
+            Self::AstralClockwork => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize, Default)]
+pub enum SnakeSkin {
+    #[default]
+    BiomeNative,
+    CinnabarKintsugi,
+    CrystalGlass,
+    ForgedEmber,
+    HolographicPrism,
+}
+
+impl SnakeSkin {
+    pub const ALL: [Self; 5] = [
+        Self::BiomeNative,
+        Self::CinnabarKintsugi,
+        Self::CrystalGlass,
+        Self::ForgedEmber,
+        Self::HolographicPrism,
+    ];
+
+    /// Возвращает идентификатор процедурного материала в WGSL (0..=5).
+    pub const fn material_for_biome(self, biome: BiomeId) -> u32 {
+        match self {
+            Self::BiomeNative => biome.index(),
+            Self::CinnabarKintsugi => 1,
+            Self::CrystalGlass => 3,
+            Self::ForgedEmber => 2,
+            Self::HolographicPrism => 5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum PostFxMode {
+    #[default]
+    FilmicBloom,
+    BloomOnly,
+    Off,
+}
+
+impl PostFxMode {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::FilmicBloom => Self::BloomOnly,
+            Self::BloomOnly => Self::Off,
+            Self::Off => Self::FilmicBloom,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FilmicBloom => "FILMIC+BLOOM",
+            Self::BloomOnly => "BLOOM",
+            Self::Off => "OFF",
+        }
+    }
+}
+
 fn default_sfx_vol() -> f32 {
     0.85
 }
 fn default_music_vol() -> f32 {
-    0.75
+    0.72
 }
 fn default_one() -> f32 {
     1.0
 }
 fn default_true() -> bool {
     true
+}
+fn default_grid_opacity() -> f32 {
+    0.72
+}
+fn default_win_w() -> u32 {
+    920
+}
+fn default_win_h() -> u32 {
+    960
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -164,10 +260,23 @@ pub struct UserSettings {
     pub bloom_intensity: f32,
     #[serde(default = "default_one")]
     pub shake_intensity: f32,
+    #[serde(default = "default_one")]
+    pub backdrop_brightness: f32,
+    #[serde(default = "default_grid_opacity")]
+    pub grid_opacity: f32,
+    pub reduced_motion: bool,
+    #[serde(default = "default_true")]
+    pub lighting_enabled: bool,
+    pub postfx_mode: PostFxMode,
     #[serde(default = "default_true")]
     pub ghost_enabled: bool,
     pub ghost_same_seed: bool,
     pub lang: Lang,
+    #[serde(default = "default_win_w")]
+    pub window_width: u32,
+    #[serde(default = "default_win_h")]
+    pub window_height: u32,
+    pub fullscreen: bool,
 }
 
 impl Default for UserSettings {
@@ -177,9 +286,17 @@ impl Default for UserSettings {
             music_volume: default_music_vol(),
             bloom_intensity: 1.0,
             shake_intensity: 1.0,
+            backdrop_brightness: 1.0,
+            grid_opacity: default_grid_opacity(),
+            reduced_motion: false,
+            lighting_enabled: true,
+            postfx_mode: PostFxMode::FilmicBloom,
             ghost_enabled: true,
             ghost_same_seed: false,
             lang: Lang::En,
+            window_width: default_win_w(),
+            window_height: default_win_h(),
+            fullscreen: false,
         }
     }
 }
@@ -286,15 +403,15 @@ impl SpeedPreset {
 
     pub const fn initial_tick(self) -> f32 {
         match self {
-            Self::Chill => 0.165,
-            Self::Classic => 0.130,
-            Self::Turbo => 0.095,
+            Self::Chill => 0.162,
+            Self::Classic => 0.128,
+            Self::Turbo => 0.094,
         }
     }
 
     pub const fn min_tick(self) -> f32 {
         match self {
-            Self::Chill => 0.080,
+            Self::Chill => 0.078,
             Self::Classic => 0.055,
             Self::Turbo => 0.042,
         }
@@ -303,8 +420,8 @@ impl SpeedPreset {
     pub const fn speed_step(self) -> f32 {
         match self {
             Self::Chill => 0.0020,
-            Self::Classic => 0.0026,
-            Self::Turbo => 0.0022,
+            Self::Classic => 0.0025,
+            Self::Turbo => 0.0021,
         }
     }
 
@@ -344,32 +461,33 @@ impl WallMode {
 pub enum GameMode {
     #[default]
     Solo,
+    Roguelite,
     VsAi,
     Local2P,
-    Roguelite,
     Daily,
+    Challenge,
     AiSpectator,
 }
 
 impl GameMode {
-    pub const fn next(self) -> Self {
+    pub const fn next_custom(self) -> Self {
         match self {
-            Self::Solo => Self::VsAi,
+            Self::Solo => Self::Roguelite,
+            Self::Roguelite => Self::VsAi,
             Self::VsAi => Self::Local2P,
-            Self::Local2P => Self::Roguelite,
-            Self::Roguelite => Self::Daily,
-            Self::Daily => Self::AiSpectator,
-            Self::AiSpectator => Self::Solo,
+            Self::Local2P => Self::AiSpectator,
+            Self::AiSpectator | Self::Daily | Self::Challenge => Self::Solo,
         }
     }
 
     pub const fn short_label(self) -> &'static str {
         match self {
             Self::Solo => "SOLO",
+            Self::Roguelite => "ROGUE",
             Self::VsAi => "VS AI",
             Self::Local2P => "2P",
-            Self::Roguelite => "ROGUE",
             Self::Daily => "DAILY",
+            Self::Challenge => "CHAL",
             Self::AiSpectator => "AI-VS-AI",
         }
     }
@@ -409,104 +527,19 @@ impl MapMode {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
-pub enum PostFxMode {
-    #[default]
-    Bloom,
-    CrtBloom,
-    Off,
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecordsTab {
+    Scores,
+    Achievements,
+    Skins,
 }
 
-impl PostFxMode {
+impl RecordsTab {
     pub const fn next(self) -> Self {
         match self {
-            Self::Bloom => Self::CrtBloom,
-            Self::CrtBloom => Self::Off,
-            Self::Off => Self::Bloom,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Bloom => "BLOOM",
-            Self::CrtBloom => "CRT+BLOOM",
-            Self::Off => "OFF",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
-pub enum ThemeId {
-    #[default]
-    CyberNeon,
-    Synthwave,
-    Matrix,
-    Gruvbox,
-    GameBoy,
-}
-
-impl ThemeId {
-    pub const fn next(self) -> Self {
-        match self {
-            Self::CyberNeon => Self::Synthwave,
-            Self::Synthwave => Self::Matrix,
-            Self::Matrix => Self::Gruvbox,
-            Self::Gruvbox => Self::GameBoy,
-            Self::GameBoy => Self::CyberNeon,
-        }
-    }
-
-    pub const fn index(self) -> u32 {
-        match self {
-            Self::CyberNeon => 0,
-            Self::Synthwave => 1,
-            Self::Matrix => 2,
-            Self::Gruvbox => 3,
-            Self::GameBoy => 4,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::CyberNeon => "CYBER NEON",
-            Self::Synthwave => "SYNTHWAVE",
-            Self::Matrix => "MATRIX",
-            Self::Gruvbox => "GRUVBOX",
-            Self::GameBoy => "GAMEBOY",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
-pub enum AiStrategy {
-    #[default]
-    Hamiltonian,
-    AStarTailSafe,
-    Voronoi,
-}
-
-impl AiStrategy {
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Hamiltonian => Self::AStarTailSafe,
-            Self::AStarTailSafe => Self::Voronoi,
-            Self::Voronoi => Self::Hamiltonian,
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Hamiltonian => "HAMILTONIAN+",
-            Self::AStarTailSafe => "A* TAIL-SAFE",
-            Self::Voronoi => "VORONOI CTRL",
-        }
-    }
-
-    pub const fn short_label(self) -> &'static str {
-        match self {
-            Self::Hamiltonian => "HAMIL",
-            Self::AStarTailSafe => "A*SAFE",
-            Self::Voronoi => "VORONOI",
+            Self::Scores => Self::Achievements,
+            Self::Achievements => Self::Skins,
+            Self::Skins => Self::Scores,
         }
     }
 }
@@ -514,10 +547,13 @@ impl AiStrategy {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum GameState {
     Menu,
+    CustomRun,
+    Challenges,
+    Records,
     Settings,
-    Leaderboard,
     HowToPlay,
     Playing,
+    Dying,
     Paused,
     PerkSelect,
     Replay,
@@ -529,6 +565,8 @@ pub enum GameState {
 pub enum MatchOutcome {
     SoloCrash,
     SoloWin,
+    ChallengeWin,
+    ChallengeFail,
     PlayerWinRivalCrash,
     AiWinPlayerCrash,
     P1WinP2Crash,
@@ -561,10 +599,10 @@ impl PowerUpKind {
 
     pub const fn color(self) -> Color {
         match self {
-            Self::SlowMo => Color::from_rgba(56, 189, 248, 255),
-            Self::Phase => Color::from_rgba(165, 243, 252, 255),
-            Self::Scissors => Color::from_rgba(163, 230, 53, 255),
-            Self::Magnet => Color::from_rgba(244, 114, 182, 255),
+            Self::SlowMo => Color::from_rgba(94, 198, 242, 255),
+            Self::Phase => Color::from_rgba(186, 240, 245, 255),
+            Self::Scissors => Color::from_rgba(168, 224, 99, 255),
+            Self::Magnet => Color::from_rgba(238, 130, 174, 255),
         }
     }
 }
@@ -579,60 +617,123 @@ pub enum PerkRarity {
 impl PerkRarity {
     pub const fn color(self) -> Color {
         match self {
-            Self::Common => Color::from_rgba(148, 163, 184, 255),
-            Self::Rare => Color::from_rgba(56, 189, 248, 255),
-            Self::Corrupted => Color::from_rgba(244, 63, 94, 255),
+            Self::Common => Color::from_rgba(176, 188, 200, 255),
+            Self::Rare => Color::from_rgba(92, 194, 240, 255),
+            Self::Corrupted => Color::from_rgba(236, 94, 108, 255),
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum PerkKind {
-    ComboExtender,
-    OverclockScore,
-    PowerSurge,
+    // Near-Miss & Boost
+    Slipstream,
+    AdrenalineDrift,
+    TurboPads,
+    RazorEdge,
+    // Scissors & Short-Tail
+    SurgicalBlade,
+    CompactCoil,
+    TailBounty,
+    // Phase & Laser
+    GhostCore,
     LaserGrid,
+    PhaseReflex,
+    PrismShield,
+    // Magnet & Combo
+    HyperFlow,
+    Overclock,
+    MagnetPulse,
+    GoldenHarvest,
+    // Risk & Greed
     ArenaCompression,
-    PhaseMaster,
+    PowerSurge,
+    BloodContract,
 }
 
 impl PerkKind {
-    pub const ALL: [Self; 6] = [
-        Self::ComboExtender,
-        Self::OverclockScore,
-        Self::PowerSurge,
+    pub const ALL: [Self; 18] = [
+        Self::Slipstream,
+        Self::AdrenalineDrift,
+        Self::TurboPads,
+        Self::RazorEdge,
+        Self::SurgicalBlade,
+        Self::CompactCoil,
+        Self::TailBounty,
+        Self::GhostCore,
         Self::LaserGrid,
+        Self::PhaseReflex,
+        Self::PrismShield,
+        Self::HyperFlow,
+        Self::Overclock,
+        Self::MagnetPulse,
+        Self::GoldenHarvest,
         Self::ArenaCompression,
-        Self::PhaseMaster,
+        Self::PowerSurge,
+        Self::BloodContract,
     ];
 
     pub const fn rarity(self) -> PerkRarity {
         match self {
-            Self::ComboExtender | Self::OverclockScore => PerkRarity::Common,
-            Self::PowerSurge | Self::PhaseMaster => PerkRarity::Rare,
-            Self::LaserGrid | Self::ArenaCompression => PerkRarity::Corrupted,
+            Self::Slipstream
+            | Self::AdrenalineDrift
+            | Self::SurgicalBlade
+            | Self::HyperFlow
+            | Self::Overclock
+            | Self::GoldenHarvest => PerkRarity::Common,
+            Self::TurboPads
+            | Self::RazorEdge
+            | Self::CompactCoil
+            | Self::TailBounty
+            | Self::GhostCore
+            | Self::PhaseReflex
+            | Self::MagnetPulse
+            | Self::PowerSurge => PerkRarity::Rare,
+            Self::LaserGrid | Self::PrismShield | Self::ArenaCompression | Self::BloodContract => {
+                PerkRarity::Corrupted
+            }
         }
     }
 
     pub const fn badge(self) -> &'static str {
         match self {
-            Self::ComboExtender => "FLW",
-            Self::OverclockScore => "OVC",
-            Self::PowerSurge => "SRG",
+            Self::Slipstream => "SLP",
+            Self::AdrenalineDrift => "DRF",
+            Self::TurboPads => "PAD",
+            Self::RazorEdge => "RZR",
+            Self::SurgicalBlade => "BLD",
+            Self::CompactCoil => "CIL",
+            Self::TailBounty => "BNT",
+            Self::GhostCore => "PHS",
             Self::LaserGrid => "LSR",
+            Self::PhaseReflex => "RFX",
+            Self::PrismShield => "SHD",
+            Self::HyperFlow => "FLW",
+            Self::Overclock => "OVC",
+            Self::MagnetPulse => "MAG",
+            Self::GoldenHarvest => "GLD",
             Self::ArenaCompression => "SHK",
-            Self::PhaseMaster => "PHS",
+            Self::PowerSurge => "SRG",
+            Self::BloodContract => "BLD!",
         }
     }
 
     pub const fn color(self) -> Color {
         match self {
-            Self::ComboExtender => Color::from_rgba(52, 211, 153, 255),
-            Self::OverclockScore => Color::from_rgba(251, 191, 36, 255),
-            Self::PowerSurge => Color::from_rgba(244, 114, 182, 255),
-            Self::LaserGrid => Color::from_rgba(248, 113, 113, 255),
-            Self::ArenaCompression => Color::from_rgba(192, 132, 252, 255),
-            Self::PhaseMaster => Color::from_rgba(56, 189, 248, 255),
+            Self::Slipstream | Self::TurboPads => Color::from_rgba(88, 214, 210, 255),
+            Self::AdrenalineDrift | Self::RazorEdge => Color::from_rgba(246, 173, 85, 255),
+            Self::SurgicalBlade | Self::CompactCoil | Self::TailBounty => {
+                Color::from_rgba(164, 224, 108, 255)
+            }
+            Self::GhostCore | Self::PhaseReflex | Self::PrismShield => {
+                Color::from_rgba(128, 210, 248, 255)
+            }
+            Self::LaserGrid | Self::BloodContract => Color::from_rgba(238, 86, 102, 255),
+            Self::HyperFlow | Self::Overclock | Self::GoldenHarvest => {
+                Color::from_rgba(244, 196, 84, 255)
+            }
+            Self::MagnetPulse | Self::PowerSurge => Color::from_rgba(232, 128, 186, 255),
+            Self::ArenaCompression => Color::from_rgba(192, 138, 246, 255),
         }
     }
 }
@@ -643,22 +744,31 @@ pub enum SynergyKind {
     PrismPhase,
     Singularity,
     SpectralChain,
+    VelocityVortex,
+    RazorHarvest,
+    MagneticGreed,
 }
 
 impl SynergyKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::Overdrive,
         Self::PrismPhase,
         Self::Singularity,
         Self::SpectralChain,
+        Self::VelocityVortex,
+        Self::RazorHarvest,
+        Self::MagneticGreed,
     ];
 
     pub const fn pair(self) -> (PerkKind, PerkKind) {
         match self {
-            Self::Overdrive => (PerkKind::ComboExtender, PerkKind::OverclockScore),
-            Self::PrismPhase => (PerkKind::LaserGrid, PerkKind::PhaseMaster),
+            Self::Overdrive => (PerkKind::HyperFlow, PerkKind::Overclock),
+            Self::PrismPhase => (PerkKind::LaserGrid, PerkKind::GhostCore),
             Self::Singularity => (PerkKind::PowerSurge, PerkKind::ArenaCompression),
-            Self::SpectralChain => (PerkKind::ComboExtender, PerkKind::PhaseMaster),
+            Self::SpectralChain => (PerkKind::HyperFlow, PerkKind::GhostCore),
+            Self::VelocityVortex => (PerkKind::Slipstream, PerkKind::TurboPads),
+            Self::RazorHarvest => (PerkKind::SurgicalBlade, PerkKind::RazorEdge),
+            Self::MagneticGreed => (PerkKind::MagnetPulse, PerkKind::BloodContract),
         }
     }
 
@@ -668,15 +778,21 @@ impl SynergyKind {
             Self::PrismPhase => "SYN:PRM",
             Self::Singularity => "SYN:SNG",
             Self::SpectralChain => "SYN:SPC",
+            Self::VelocityVortex => "SYN:VEL",
+            Self::RazorHarvest => "SYN:RZR",
+            Self::MagneticGreed => "SYN:MAG",
         }
     }
 
     pub const fn color(self) -> Color {
         match self {
-            Self::Overdrive => Color::from_rgba(253, 224, 71, 255),
-            Self::PrismPhase => Color::from_rgba(56, 189, 248, 255),
-            Self::Singularity => Color::from_rgba(232, 121, 249, 255),
-            Self::SpectralChain => Color::from_rgba(52, 211, 153, 255),
+            Self::Overdrive => Color::from_rgba(248, 214, 96, 255),
+            Self::PrismPhase => Color::from_rgba(92, 206, 248, 255),
+            Self::Singularity => Color::from_rgba(224, 126, 246, 255),
+            Self::SpectralChain => Color::from_rgba(96, 224, 174, 255),
+            Self::VelocityVortex => Color::from_rgba(74, 234, 224, 255),
+            Self::RazorHarvest => Color::from_rgba(250, 152, 86, 255),
+            Self::MagneticGreed => Color::from_rgba(246, 108, 146, 255),
         }
     }
 }
@@ -691,6 +807,16 @@ pub struct RogueliteMods {
     pub powerup_spawn_mult: f32,
     pub buff_dur_mult: f32,
     pub bonus_ttl_mult: f32,
+    pub near_miss_mult: f32,
+    pub boost_pad_score_mult: f32,
+    pub scissors_bonus: u32,
+    pub magnet_range_bonus: i32,
+    pub bonus_every_apples: u32,
+    pub phase_on_near_miss: f32,
+    pub laser_shield_charges: u8,
+    pub short_tail_bonus: bool,
+    pub reroll_used_this_wave: bool,
+    pub relics_earned: u32,
     pub picked_perks: Vec<PerkKind>,
     pub active_synergies: Vec<SynergyKind>,
     pub offered_perks: [PerkKind; 3],
@@ -708,12 +834,22 @@ impl Default for RogueliteMods {
             powerup_spawn_mult: 1.0,
             buff_dur_mult: 1.0,
             bonus_ttl_mult: 1.0,
+            near_miss_mult: 1.0,
+            boost_pad_score_mult: 1.0,
+            scissors_bonus: 0,
+            magnet_range_bonus: 0,
+            bonus_every_apples: BONUS_EVERY,
+            phase_on_near_miss: 0.0,
+            laser_shield_charges: 0,
+            short_tail_bonus: false,
+            reroll_used_this_wave: false,
+            relics_earned: 0,
             picked_perks: Vec::new(),
             active_synergies: Vec::new(),
             offered_perks: [
-                PerkKind::ComboExtender,
-                PerkKind::OverclockScore,
-                PerkKind::PowerSurge,
+                PerkKind::HyperFlow,
+                PerkKind::Overclock,
+                PerkKind::Slipstream,
             ],
             selected_offer: 0,
         }
@@ -724,6 +860,7 @@ impl Default for RogueliteMods {
 pub struct DailyChallengeInfo {
     pub date_key: String,
     pub seed: u64,
+    pub biome: BiomeId,
     pub map_mode: MapMode,
     pub wall_mode: WallMode,
     pub speed_preset: SpeedPreset,
@@ -741,6 +878,7 @@ impl DailyChallengeInfo {
         let packed = ((y as u64) << 16) | ((m as u64) << 8) | (d as u64);
         let seed = daily_hash(packed ^ 0xD1B5_4A32_D192_ED03);
         let mut rng = DetRng::from_seed(seed ^ 0x517C_C1B7_2722_0A95);
+        let biome = BiomeId::ALL[rng.usize(0..BiomeId::ALL.len())];
         let map_mode = match rng.usize(0..3) {
             0 => MapMode::Open,
             1 => MapMode::Obstacles,
@@ -760,6 +898,7 @@ impl DailyChallengeInfo {
         Self {
             date_key,
             seed,
+            biome,
             map_mode,
             wall_mode,
             speed_preset,
@@ -824,6 +963,12 @@ pub struct RunStats {
     pub powerups_collected: u32,
     pub bonuses_collected: u32,
     pub near_misses: u32,
+    pub laser_severs: u32,
+    pub segments_severed: u32,
+    pub last_sever_elapsed: Option<f32>,
+    pub bosses_cleared: u32,
+    pub portals_used: u32,
+    pub boost_pads_used: u32,
     pub sample_accum: f32,
     pub samples: Vec<RunSample>,
 }
@@ -838,19 +983,30 @@ impl RunStats {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DeathSequence {
+    pub impact_pos: Point,
+    pub timer: f32,
+    pub duration: f32,
+    pub shattered_count: usize,
+    pub player_died: bool,
+    pub pending_outcome: MatchOutcome,
+    pub pending_won: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplayInput {
     Dir(Direction),
     Boost(bool),
     PickPerk(u8),
+    RerollPerks,
     ToggleAi(bool),
-    SetAiStrategy(AiStrategy),
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct ReplayEvent {
     pub tick: u64,
-    pub actor: u8, // 0 = P1, 1 = P2
+    pub actor: u8,
     pub input: ReplayInput,
 }
 
@@ -878,10 +1034,10 @@ pub struct ReplayData {
     pub map_mode: MapMode,
     pub wall_mode: WallMode,
     pub speed_preset: SpeedPreset,
+    pub biome: BiomeId,
     pub lasers_enabled: bool,
     pub ai_enabled: bool,
-    pub ai_strategy: AiStrategy,
-    pub ai2_strategy: AiStrategy,
+    pub challenge_id: Option<u8>,
     pub daily_date: Option<String>,
     pub final_score: u32,
     pub total_ticks: u64,
@@ -898,10 +1054,10 @@ impl Default for ReplayData {
             map_mode: MapMode::Open,
             wall_mode: WallMode::Portal,
             speed_preset: SpeedPreset::Classic,
+            biome: BiomeId::JadeSanctuary,
             lasers_enabled: false,
             ai_enabled: false,
-            ai_strategy: AiStrategy::Hamiltonian,
-            ai2_strategy: AiStrategy::Voronoi,
+            challenge_id: None,
             daily_date: None,
             final_score: 0,
             total_ticks: 0,
@@ -914,7 +1070,7 @@ impl Default for ReplayData {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DebugOverlay {
     pub enabled: bool,
-    /// 0 = нет, 1 = гамильтонов цикл, 2 = тепловая карта flood-fill
+    /// 0 = нет, 1 = макро-гамильтонов цикл, 2 = тепловая карта flood-fill
     pub board_layer: u8,
 }
 

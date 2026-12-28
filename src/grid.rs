@@ -181,7 +181,6 @@ impl SpringGrid {
         }
     }
 
-    /// Эмитит сегменты сетки в SDF-инстансер. Когда сетка спит — всего 42 длинные линии.
     pub fn emit_lines(
         &self,
         layout: &BoardLayout,
@@ -189,6 +188,9 @@ impl SpringGrid {
         hot_col: Color,
         mut draw_seg: impl FnMut(Vec2, Vec2, f32, Color),
     ) {
+        if base_col.a <= 0.005 && !self.active {
+            return;
+        }
         if !self.active {
             for r in 0..=GRID_HEIGHT {
                 let y = layout.origin_y + r as f32 * layout.cell;
@@ -222,9 +224,11 @@ impl SpringGrid {
             let row_base = r * COLS;
             let row_disturbed = (0..COLS).any(|c| self.disp_cache[row_base + c] > 0.0);
             if !row_disturbed {
-                let p1 = to_screen(self.nodes[row_base].anchor);
-                let p2 = to_screen(self.nodes[row_base + COLS - 1].anchor);
-                draw_seg(p1, p2, 1.0, base_col);
+                if base_col.a > 0.005 {
+                    let p1 = to_screen(self.nodes[row_base].anchor);
+                    let p2 = to_screen(self.nodes[row_base + COLS - 1].anchor);
+                    draw_seg(p1, p2, 1.0, base_col);
+                }
                 continue;
             }
             for c in 0..COLS - 1 {
@@ -245,9 +249,11 @@ impl SpringGrid {
         for c in (0..COLS).step_by(SUBDIV) {
             let col_disturbed = (0..ROWS).any(|r| self.disp_cache[r * COLS + c] > 0.0);
             if !col_disturbed {
-                let p1 = to_screen(self.nodes[c].anchor);
-                let p2 = to_screen(self.nodes[(ROWS - 1) * COLS + c].anchor);
-                draw_seg(p1, p2, 1.0, base_col);
+                if base_col.a > 0.005 {
+                    let p1 = to_screen(self.nodes[c].anchor);
+                    let p2 = to_screen(self.nodes[(ROWS - 1) * COLS + c].anchor);
+                    draw_seg(p1, p2, 1.0, base_col);
+                }
                 continue;
             }
             for r in 0..ROWS - 1 {
@@ -284,19 +290,21 @@ fn emit_spring_segment(
     let p2 = to_screen(b.pos);
 
     if disp <= 0.0001 {
-        draw_seg(p1, p2, 1.0, base_col);
+        if base_col.a > 0.005 {
+            draw_seg(p1, p2, 1.0, base_col);
+        }
         return;
     }
 
-    let energy = (disp * 2.6).clamp(0.0, 1.0);
+    let energy = (disp * 2.5).clamp(0.0, 1.0);
     let col = lerp_color(
         base_col,
         with_alpha(
-            hot_col.hdr(1.0 + energy * 0.85),
-            (base_col.a + 0.65 * energy).min(0.95),
+            hot_col.hdr(1.0 + energy * 0.75),
+            (base_col.a + 0.58 * energy).min(0.92),
         ),
         energy,
     );
-    let thickness = 1.0 + energy * 1.45;
+    let thickness = 1.0 + energy * 1.4;
     draw_seg(p1, p2, thickness, col);
 }

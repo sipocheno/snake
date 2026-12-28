@@ -1,10 +1,10 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, vec2};
 
+use crate::biomes::BiomePalette;
 use crate::gfx::color_to_linear;
 use crate::map::GameMap;
-use crate::theme::ThemePalette;
-use crate::types::{BLACK, BoardLayout, Color, GRID_HEIGHT, GRID_WIDTH, TOTAL_CELLS};
+use crate::types::{BLACK, BiomeId, BoardLayout, Color, GRID_HEIGHT, GRID_WIDTH, TOTAL_CELLS};
 
 pub const SDF_SCALE: usize = 4;
 pub const SDF_W: u32 = (GRID_WIDTH as usize * SDF_SCALE) as u32;
@@ -36,9 +36,11 @@ impl Default for Light2D {
 pub struct LightingUniform {
     pub board_rect: [f32; 4],
     pub screen_flags: [f32; 4],
+    pub biome_fx: [f32; 4],
     pub tile_a: [f32; 4],
     pub tile_b: [f32; 4],
     pub ambient: [f32; 4],
+    pub accent: [f32; 4],
     pub light_geom: [[f32; 4]; MAX_LIGHTS],
     pub light_col: [[f32; 4]; MAX_LIGHTS],
 }
@@ -188,7 +190,6 @@ impl LightingPass {
     }
 
     /// Перепекает 80×80 R16Float SDF-карту строго при изменении твёрдых препятствий.
-    /// Лазеры выступают источниками света и не загрязняют теневой SDF.
     pub fn sync_map(&mut self, queue: &wgpu::Queue, map: &GameMap, map_version: u64) {
         if map_version == self.synced_version {
             return;
@@ -226,9 +227,12 @@ impl LightingPass {
         &self,
         queue: &wgpu::Queue,
         layout: &BoardLayout,
-        pal: &ThemePalette,
+        biome: BiomeId,
+        pal: &BiomePalette,
         lights: &[Light2D; MAX_LIGHTS],
         enabled: bool,
+        combo_heat: f32,
+        reduced_motion: bool,
         beat: f32,
         time: f32,
     ) {
@@ -248,6 +252,7 @@ impl LightingPass {
         let ta = color_to_linear(pal.tile_a);
         let tb = color_to_linear(pal.tile_b);
         let amb = color_to_linear(pal.ambient_light);
+        let acc = color_to_linear(pal.frame_portal_a);
 
         let u = LightingUniform {
             board_rect: [
@@ -262,9 +267,16 @@ impl LightingPass {
                 if self.has_obstacles { 1.0 } else { 0.0 },
                 if enabled { 1.0 } else { 0.0 },
             ],
+            biome_fx: [
+                biome.index() as f32,
+                combo_heat,
+                if reduced_motion { 1.0 } else { 0.0 },
+                0.0,
+            ],
             tile_a: [ta[0], ta[1], ta[2], beat],
             tile_b: [tb[0], tb[1], tb[2], time],
             ambient: [amb[0], amb[1], amb[2], active_count as f32],
+            accent: [acc[0], acc[1], acc[2], 1.0],
             light_geom,
             light_col,
         };
@@ -324,7 +336,6 @@ fn bake_sdf_r16f(obstacles: &[bool; TOTAL_CELLS], out: &mut [u16]) -> bool {
     true
 }
 
-/// Чистая IEEE-754 конвертация `f32 -> f16` (`R16Float`) без внешних зависимостей.
 fn f32_to_f16(val: f32) -> u16 {
     let bits = val.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;

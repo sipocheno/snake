@@ -1,8 +1,8 @@
 use std::collections::VecDeque;
 
 use crate::types::{
-    AiStrategy, Direction, GameMode, GhostStep, MapMode, Point, ReplayData, ReplayEvent,
-    ReplayInput, SAVE_SCHEMA_VERSION, SpeedPreset, WallMode,
+    BiomeId, Direction, GameMode, GhostStep, MapMode, Point, ReplayData, ReplayEvent, ReplayInput,
+    SAVE_SCHEMA_VERSION, SpeedPreset, WallMode,
 };
 
 pub struct ReplayRecorder {
@@ -11,10 +11,10 @@ pub struct ReplayRecorder {
     pub map_mode: MapMode,
     pub wall_mode: WallMode,
     pub speed_preset: SpeedPreset,
+    pub biome: BiomeId,
     pub lasers_enabled: bool,
     pub ai_enabled: bool,
-    pub ai_strategy: AiStrategy,
-    pub ai2_strategy: AiStrategy,
+    pub challenge_id: Option<u8>,
     pub daily_date: Option<String>,
     pub events: Vec<ReplayEvent>,
     pub ghost_steps: Vec<GhostStep>,
@@ -28,10 +28,10 @@ impl ReplayRecorder {
         map_mode: MapMode,
         wall_mode: WallMode,
         speed_preset: SpeedPreset,
+        biome: BiomeId,
         lasers_enabled: bool,
         ai_enabled: bool,
-        ai_strategy: AiStrategy,
-        ai2_strategy: AiStrategy,
+        challenge_id: Option<u8>,
         daily_date: Option<String>,
     ) -> Self {
         Self {
@@ -40,10 +40,10 @@ impl ReplayRecorder {
             map_mode,
             wall_mode,
             speed_preset,
+            biome,
             lasers_enabled,
             ai_enabled,
-            ai_strategy,
-            ai2_strategy,
+            challenge_id,
             daily_date,
             events: Vec::with_capacity(256),
             ghost_steps: Vec::with_capacity(512),
@@ -81,10 +81,10 @@ impl ReplayRecorder {
             map_mode: self.map_mode,
             wall_mode: self.wall_mode,
             speed_preset: self.speed_preset,
+            biome: self.biome,
             lasers_enabled: self.lasers_enabled,
             ai_enabled: self.ai_enabled,
-            ai_strategy: self.ai_strategy,
-            ai2_strategy: self.ai2_strategy,
+            challenge_id: self.challenge_id,
             daily_date: self.daily_date.clone(),
             final_score,
             total_ticks,
